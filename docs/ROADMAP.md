@@ -5,7 +5,7 @@ Follows `SYSTEM_DESIGN.md`, `DATABASE_DESIGN.md` and `API_SPEC.md`.
 
 ## 1. What is verified and what is assumed
 
-- **Verified:** ZIMRA's Gateway API spec v7.2 sections 1 to 13 have been read, including QR rules, CSR/certificate examples and receipt/fiscal-day signing rules.
+- **Verified by reading and visually checking the source PDF:** ZIMRA's Gateway API spec v7.2 sections 1 to 13, including QR rules, CSR/certificate examples and receipt/fiscal-day signing rules. Worked examples contain unresolved inconsistencies; signing is not verified.
 - **Informal and unconfirmed:** one person says ZIMRA lets one provider serve many businesses' devices, and that waiting for ZIMRA activation keys is the slow part of onboarding.
 - **Assumed:** every duration below, the team size, and hosting. Marked **[assumption]**.
 
@@ -20,7 +20,7 @@ Follows `SYSTEM_DESIGN.md`, `DATABASE_DESIGN.md` and `API_SPEC.md`.
 Not engineering work, but it decides whether the rest holds.
 
 1. **Email ZIMRA.** Ask for test-environment access and activation keys. In the same email ask: can one provider register many businesses' devices under one device model? Is there a way for buyers to check supplier invoices in bulk? How long does VFD onboarding take?
-2. **Implement spec sections 11 to 13** in unit-tested signing code only after sections 1 to 10 are wired; preserve the exact concatenation and decimal formatting rules.
+2. **Implement only reproducible protocol vectors** from sections 11 to 13. Ask ZIMRA for a complete signing/hash test vector and resolve the fiscal-day counter-order discrepancy before implementing those parts.
 3. **Check licences** of the open-source ZIMRA libraries you may reuse.
 4. **Pick hosting** for the API and worker, and confirm Neon's cold-start and connection behaviour.
 5. **Start customer interviews.** Aim for 15 to 20 over the first three weeks, using the earlier question list.
@@ -29,7 +29,7 @@ Not engineering work, but it decides whether the rest holds.
 
 | Weeks | Focus | What gets built | Exit test |
 | --- | --- | --- | --- |
-| 1 to 2 | ZIMRA client | Repo and CI. A standalone `fdms` module: CSR and certificate, device registration, mutual TLS, `getConfig`, `ping`, receipt signing and hash chain, QR and verification code per spec. Unit tests using the spec's examples | On ZIMRA's **test** environment: register a device, open a day, send one valid receipt, close the day |
+| 1 to 2 | ZIMRA client | Repo and CI. A standalone `fdms` module: CSR and certificate, device registration, mutual TLS, `getConfig` and `ping`. Receipt signing/hash and QR-data derivation wait for corrected reproducible ZIMRA examples; test the verified receipt-string, QR URL and verification-code examples in isolation | On ZIMRA's **test** environment: register a device, open a day, send one valid receipt, close the day |
 | 3 to 4 | Core engine | Database tables. Worker with per-device locking, counters, previous-hash chain, ordered submit, retries, idempotency by invoice number, daily open and close scheduler, credit and debit notes | Two full fiscal days with hundreds of receipts, including a forced timeout and duplicate submit, a credit note, and a clean close each day |
 | 5 | Public API | FastAPI: auth, device endpoints, receipt create and read, fiscal day endpoints, fiscal rule validation before signing | A small script written like a vendor's POS integrates end to end |
 | 6 | Failure handling | Grey and Red triage with suggested fixes, certificate renewal, alert rules, email alerts, manual close guidance | Deliberate Red receipt, Grey gap and near-expired certificate are all caught, shown and recoverable |
@@ -40,7 +40,7 @@ Not engineering work, but it decides whether the rest holds.
 
 Stop and decide at each gate. Do not slide past one.
 
-- **Gate A, end of week 2: the protocol works.** A test device registers, sends a valid receipt and closes a day. If not, find out why before building anything on top.
+- **Gate A, end of week 2: the protocol works.** A test device registers, sends a valid receipt and closes a day. Signing/hash remain blocked until the PDF example inconsistencies are resolved and ZIMRA test access validates the implementation; do not mark this gate complete without that test.
 - **Gate B, end of week 4: the core is reliable.** Two clean days under failure tests. If receipts duplicate, skip numbers, or a day sticks, fix that before adding features.
 - **Gate C, end of week 8: someone else can use it.** At least one design partner has run it for several days without help from you. If none will, the problem is the product or the offer, not the code.
 - **Market gate, by week 3:** continue only if at least 5 of the 15 to 20 people interviewed describe a recent fiscal problem that cost them money or days, and say they would pay about the price points in the report. Otherwise rethink the product or stop. Treat this as a decision rule, not a measured threshold.
@@ -99,6 +99,7 @@ In rough order, to be reconsidered with customer feedback:
 
 1. Team size and who owns customer conversations.
 2. Hosting platform and region for API and worker.
-3. Whether to reuse an open-source ZIMRA library or write our own client.
-4. First design-partner vendors.
-5. Pricing to test with the first partners (the report suggests about US$99 a month per vendor plus US$3 to 8 per device a month, as a guess).
+3. Corrected signing/hash test vectors and fiscal-day counter ordering from ZIMRA.
+4. Whether to reuse an open-source ZIMRA library or write our own client.
+5. First design-partner vendors.
+6. Pricing to test with the first partners (the report suggests about US$99 a month per vendor plus US$3 to 8 per device a month, as a guess).

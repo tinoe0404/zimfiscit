@@ -25,18 +25,22 @@ Status: draft v0.1, 4 December 2026
 - The CSR common name is `ZIMRA-<serial>-<10-digit zero-padded device ID>`.
 - Any provided CSR country, organisation or state fields must be `ZW`, `Zimbabwe Revenue Authority` and `Zimbabwe`.
 
+The receipt hash examples' published concatenated strings do not produce their printed SHA-256 hashes, and the USD example omits the receipt's first six fields from its displayed hash input (page 73). The QR examples provide `receiptQrData` values but not their corresponding device-signature inputs (page 63). The documented fiscal-day counter sort rule conflicts with the ordering in its worked concatenation example (page 76). Page 77 shows a sample fiscal-day signature, but does not identify a key that reproduces it. Do not implement receipt hashing, QR-data derivation, fiscal-day string construction or signing until ZIMRA provides clarification or reproducible test vectors.
+
 ## 3. Inputs needed before implementation
 
 The MVP can start without inventing a final UI, but it cannot be end-to-end tested without these:
 
 1. ZIMRA test-environment account and test-device access.
-2. One test device ID, serial number and activation key.
-3. Written confirmation that the registered device model may serve many taxpayers, or the first customer registration model ZIMRA requires.
-4. Hosting decision for the FastAPI API and long-running Python worker.
-5. Domain names for production and sandbox API endpoints.
-6. Preferred secret manager and Postgres host.
-7. Email provider and sender identity for alerts.
-8. Confirmation of the first design partner and their POS/ERP integration shape.
+2. One test device ID, serial number and activation key; provide these through a secure secrets channel, not source control.
+3. ZIMRA's registered `DeviceModelName` and `DeviceModelVersionNo` values for the client request headers.
+4. Corrected, reproducible receipt hash/signature examples and clarification of fiscal-day counter ordering.
+5. Written confirmation that the registered device model may serve many taxpayers, or the first customer registration model ZIMRA requires.
+6. Hosting decision for the FastAPI API and long-running Python worker.
+7. Domain names for production and sandbox API endpoints.
+8. Preferred secret manager and Postgres host.
+9. Email provider and sender identity for alerts.
+10. Confirmation of the first design partner and their POS/ERP integration shape.
 
 ## 4. Technical decisions
 
@@ -57,11 +61,13 @@ Build and verify this slice before adding the dashboard or public vendor API:
 
 1. Database migrations and per-device locking.
 2. ZIMRA registration, CSR, certificate, `getConfig` and `ping` client.
-3. Receipt signing and QR/verification code generation.
+3. Receipt signing-string construction, the SHA-256 primitive, QR URL and verification-code formatting where covered by reproducible examples. Keep receipt hashing, cryptographic signing, QR-data derivation and fiscal-day string construction blocked until test vectors are available.
 4. One device, one fiscal day, one valid receipt and one close.
 5. Unit tests for the section 13 examples.
 6. ZIMRA test-environment end-to-end test.
 
 ## 6. External blockers
 
-The current repository is documentation-only. Building the service itself still needs source code plus credentials and infrastructure. ZIMRA test access is the most important blocker because it validates registration, signing, and fiscal-day closing; the rest can proceed with the simulator in parallel.
+The repository now has an initial Python core scaffold for schema, validation, fiscal-day transitions, a worker interface and a local FDMS simulator. It does not yet include a ZIMRA client, durable worker-store adapter, API service or cryptographic signer. ZIMRA test access is the most important end-to-end blocker; the hash/QR example inconsistencies are the protocol implementation blocker.
+
+No signing implementation has been verified against ZIMRA. Any implementation remains **unverified** until it passes the ZIMRA test environment with a registered test device.

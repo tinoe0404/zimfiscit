@@ -6,7 +6,7 @@ Scope: a hosted API that lets POS and accounting vendors fiscalise sales with ZI
 ## 1. What is verified and what is assumed
 
 - **Verified (ZIMRA Gateway API spec v7.2, sections 1 to 10 read):** device registration, mutual TLS, fiscal day lifecycle, receipt validation colours, offline file mode, error codes, counters, device requirements.
-- **Verified:** spec sections 11 to 13 now cover QR construction, CSR/certificate examples and receipt/fiscal-day signing rules.
+- **Read and visually checked against the PDF:** spec sections 11 to 13 cover QR construction, CSR/certificate examples and receipt/fiscal-day signing rules. Their worked examples contain unresolved inconsistencies; no signing or hash implementation is verified.
 - **Assumed:** the stack, hosting, queue behaviour, alert channels and all timings below. Marked **[assumption]**.
 - **Unconfirmed, informal:** one person told us one provider can serve many businesses' devices. ZIMRA has not confirmed this in writing.
 

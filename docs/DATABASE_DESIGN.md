@@ -6,7 +6,7 @@ Follows `SYSTEM_DESIGN.md`. Database: Postgres (Neon). Migrations: Alembic. Acce
 ## 1. What is verified and what is assumed
 
 - **Verified (ZIMRA Gateway API spec v7.2, sections 1 to 10):** field names, lengths, enums, counters and validation rules used below.
-- **Verified:** spec sections 11 to 13 define QR construction, CSR/certificate requirements and the exact receipt/fiscal-day hash and signature fields.
+- **Read and visually checked against the PDF:** spec sections 11 to 13 define QR construction, CSR/certificate requirements and receipt/fiscal-day hash and signature fields. The receipt hash examples and fiscal-day counter ordering are inconsistent, so signing-related stored values remain provisional pending ZIMRA clarification.
 - **Assumed:** retention periods, row-level security, index choices. Marked **[assumption]**.
 
 ## 2. Conventions

@@ -200,9 +200,11 @@ Response:
 
 `verification_code` and `qr_data` follow spec section 11:
 - `verification_code` is the receipt QR data formatted as groups of four hexadecimal characters separated by `-`.
-- `qr_data` is the first 16 characters of the MD5 of the hexadecimal `ReceiptDeviceSignature`.
+- ZIMRA defines `qr_data` as the first 16 characters of the MD5 of the hexadecimal `ReceiptDeviceSignature`, but its examples do not include the input signature needed to reproduce this derivation. Do not claim this calculation is verified until a complete test vector is available.
 - Zero-pad the 10-digit device ID and 10-digit global receipt number.
 - The QR URL is `qrUrl + deviceID + ddMMyyyy + receiptGlobalNo + qrData`, with `/` appended to `qrUrl` first.
+
+The published receipt concatenation strings and SHA-256 outputs in section 13.2.1 do not match when checked against the PDF examples (page 73). Receipt hashes and signatures remain unverified and must not be sent to FDMS until ZIMRA supplies a reproducible test vector.
 
 ### Other receipt endpoints
 
