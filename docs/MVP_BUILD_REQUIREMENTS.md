@@ -29,13 +29,13 @@ The receipt hash examples' published concatenated strings do not produce their p
 
 ## 3. Inputs needed before implementation
 
-The MVP can start without inventing a final UI, but it cannot be end-to-end tested without these:
+The mock-data frontend is already built. Backend feature work can begin after the account-scoped workflow and API contract are aligned; end-to-end FDMS testing still requires:
 
 1. ZIMRA test-environment account and test-device access.
 2. One test device ID, serial number and activation key; provide these through a secure secrets channel, not source control.
 3. ZIMRA's registered `DeviceModelName` and `DeviceModelVersionNo` values for the client request headers.
 4. Corrected, reproducible receipt hash/signature examples and clarification of fiscal-day counter ordering.
-5. Written confirmation that the registered device model may serve many taxpayers, or the first customer registration model ZIMRA requires.
+5. Written confirmation of whether the registered device model may serve multiple taxpayer accounts, or the per-taxpayer registration model ZIMRA requires.
 6. Hosting decision for the FastAPI API and long-running Python worker.
 7. Domain names for production and sandbox API endpoints.
 8. Preferred secret manager and Postgres host.
@@ -46,6 +46,7 @@ The MVP can start without inventing a final UI, but it cannot be end-to-end test
 
 These are implementation defaults for the first build; change them only if ZIMRA or infrastructure testing requires it:
 
+- Google OAuth through Auth.js (NextAuth) for dashboard sign-in; browser-to-API requests use a session-checking Next.js BFF. OAuth credentials and `AUTH_SECRET` are environment-only.
 - Python/FastAPI plus SQLAlchemy/Alembic.
 - Postgres/Neon with the worker using the direct database connection.
 - ECDSA P-256 for new device keys.
@@ -57,17 +58,17 @@ These are implementation defaults for the first build; change them only if ZIMRA
 
 ## 5. First implementation slice
 
-Build and verify this slice before adding the dashboard or public vendor API:
+Build and verify this slice after the business-account API contract is frozen:
 
-1. Database migrations and per-device locking.
+1. Business-scoped database migrations and per-device locking.
 2. ZIMRA registration, CSR, certificate, `getConfig` and `ping` client.
 3. Receipt signing-string construction, the SHA-256 primitive, QR URL and verification-code formatting where covered by reproducible examples. Keep receipt hashing, cryptographic signing, QR-data derivation and fiscal-day string construction blocked until test vectors are available.
-4. One device, one fiscal day, one valid receipt and one close.
+4. One business account, one device, one fiscal day, one valid receipt and one close.
 5. Unit tests for the section 13 examples.
 6. ZIMRA test-environment end-to-end test.
 
 ## 6. External blockers
 
-The repository now has an initial Python core scaffold for schema, validation, fiscal-day transitions, a worker interface and a local FDMS simulator. It does not yet include a ZIMRA client, durable worker-store adapter, API service or cryptographic signer. ZIMRA test access is the most important end-to-end blocker; the hash/QR example inconsistencies are the protocol implementation blocker.
+The repository has an initial Python core scaffold for schema, validation, fiscal-day transitions, a worker interface and a local FDMS simulator, plus the mock-data frontend. It does not yet include a ZIMRA client, durable worker-store adapter, API service or cryptographic signer. ZIMRA test access is the most important end-to-end blocker; the hash/QR example inconsistencies are the protocol implementation blocker.
 
 No signing implementation has been verified against ZIMRA. Any implementation remains **unverified** until it passes the ZIMRA test environment with a registered test device.

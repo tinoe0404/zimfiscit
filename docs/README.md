@@ -5,6 +5,7 @@ This folder contains the current MVP design and the ZIMRA source documentation.
 ## Start here
 
 - [MVP build requirements](MVP_BUILD_REQUIREMENTS.md)
+- [End-to-end implementation plan](END_TO_END_IMPLEMENTATION_PLAN.md)
 - [Roadmap](ROADMAP.md)
 - [System design](SYSTEM_DESIGN.md)
 - [API spec](API_SPEC.md)

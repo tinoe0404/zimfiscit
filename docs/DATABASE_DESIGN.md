@@ -1,6 +1,6 @@
 # Database Design: Fiscal Gateway MVP
 
-Status: draft v0.1, 4 December 2026
+Status: draft v0.2, 4 December 2026
 Follows `SYSTEM_DESIGN.md`. Database: Postgres (Neon). Migrations: Alembic. Access: SQLAlchemy.
 
 ## 1. What is verified and what is assumed
@@ -16,60 +16,49 @@ Follows `SYSTEM_DESIGN.md`. Database: Postgres (Neon). Migrations: Alembic. Acce
 - ZIMRA timestamps are Zimbabwe local time with no zone. Store them as `timestamp` (no zone) in columns named `*_local`, exactly as sent.
 - Money and quantities: `numeric`, never floats. Prices and quantities `numeric(25,6)`, totals and tax `numeric(21,2)`, fiscal counters `numeric(19,2)` (as in the spec).
 - Enums stored as `text` with a `CHECK` list, so adding a value is a simple migration.
-- Every business-data table carries `vendor_id` (directly or through its parent) and every query filters on it.
+- `businesses` is the tenant table: one business per account. Every business-data query is scoped to the authenticated business, directly or through its parent.
 
 ## 3. Entity overview
 
 ```
-vendors 1--* api_keys
-vendors 1--* businesses 1--* devices 1--* device_keys
+businesses 1--* api_keys
+businesses 1--* devices 1--* device_keys
                               devices 1--* device_taxes
                               devices 1--* fiscal_days 1--* fiscal_day_counters
                               devices 1--* receipts 1--* receipt_lines / receipt_taxes / receipt_payments
-devices 1--* alerts        vendors 1--* webhook_endpoints 1--* webhook_deliveries
+devices 1--* alerts        businesses 1--* webhook_endpoints 1--* webhook_deliveries
 append-only: audit_log, zimra_calls
 ```
 
 ## 4. Tenancy and access
 
-### vendors
-Our customers (POS and accounting vendors).
-
-| Column | Type | Notes |
-| --- | --- | --- |
-| id | uuid PK | |
-| name | text | |
-| status | text | active, suspended |
-| created_at | timestamptz | |
-
 ### api_keys
 | Column | Type | Notes |
 | --- | --- | --- |
 | id | uuid PK | |
-| vendor_id | uuid FK | |
+| business_id | uuid FK | |
 | name | text | label shown in dashboard |
 | key_prefix | text | first characters, for display and lookup |
 | key_hash | text | hash only; the key is shown once at creation |
-| scope | text | vendor, or device (limited to one device) |
+| scope | text | business, or device (limited to one device) |
 | device_id | uuid FK null | set when scope = device |
 | last_used_at, revoked_at | timestamptz | |
 
 ### users
-Dashboard logins. May live in an auth provider instead **[assumption]**; if kept here: `id, vendor_id, email, role (owner, admin, viewer), created_at`.
+Human identity is authenticated with Google OAuth through Auth.js (NextAuth). Persist the Google subject (`sub`) to business mapping server-side before exposing protected business data routes; the Next.js BFF must resolve this mapping and never trust a caller-supplied business ID. Account provisioning is still to be designed. The MVP documents the business account holder only; staff users and role design are not included.
 
 ### businesses
-The taxpayer behind one or more devices.
+The taxpayer and tenant behind one or more devices. A business account holder owns this record; POS/ERP providers are integration clients, not tenants.
 
 | Column | Type | Notes |
 | --- | --- | --- |
 | id | uuid PK | |
-| vendor_id | uuid FK | |
 | name | text | from ZIMRA `taxPayerName` |
 | tin | char(10) | `taxPayerTIN`, 10 digits |
 | vat_number | char(9) null | absent if not a VAT payer |
 | created_at | timestamptz | |
 
-Unique: `(vendor_id, tin)`. A TIN registered by two vendors is allowed here **[assumption]** but should be reviewed once ZIMRA's multi-tenant rules are known.
+Unique: `tin`, enforcing one business account per taxpayer in this platform. The ZIMRA device-model registration question is separate from application tenancy.
 
 ## 5. Devices and keys
 
@@ -190,8 +179,8 @@ Unique on all key columns together (treat nulls as equal). Updated in the **same
 | currency | char(3) | |
 | receipt_counter | integer | per day, from 1 |
 | receipt_global_no | integer | per device, ascending |
-| invoice_no | text | up to 50 chars; vendor's invoice number |
-| request_hash | bytea | hash of the vendor's request body, to detect a reused invoice number with different content |
+| invoice_no | text | up to 50 chars; invoice number supplied by the business or its POS/ERP integration |
+| request_hash | bytea | hash of the canonical invoice request, to detect a reused invoice number with different content |
 | receipt_date_local | timestamp | |
 | lines_tax_inclusive | boolean | |
 | receipt_total | numeric(21,2) | |
@@ -255,10 +244,10 @@ Types: certificate_expiring, certificate_expired, day_not_opened, day_too_long, 
 Partial unique index: one **open** alert per `(device_id, type)`, so a repeating condition updates one alert and does not flood.
 
 ### alert_contacts
-`id, vendor_id, business_id null, channel (email, whatsapp), address, active`.
+`id, business_id, channel (email), address, active`.
 
 ### webhook_endpoints and webhook_deliveries
-Endpoints: `id, vendor_id, url, secret_hash, events text[], active`.
+Endpoints: `id, business_id, url, secret_hash, events text[], active`.
 Deliveries: `id, endpoint_id, event, payload jsonb, status, attempts, next_attempt_at, last_response_code, created_at`. Retried with backoff.
 
 ## 10. Logs
@@ -267,14 +256,14 @@ Deliveries: `id, endpoint_id, event, payload jsonb, status, attempts, next_attem
 `id, device_id, endpoint, operation_id (ZIMRA operationID), http_status, error_code, duration_ms, at`. No request bodies and nothing secret. Used to debug disputes with ZIMRA.
 
 ### audit_log (append-only)
-`id, at, actor_type (api_key, user, worker, system), actor_id, action, device_id null, details jsonb, ip`.
+`id, at, actor_type (api_key, business_user, worker, system), actor_id, action, device_id null, details jsonb, ip`.
 Every signing, key creation, key access, certificate renewal, device status change and API key change is logged. Revoke `UPDATE` and `DELETE` on this table for the application role.
 
 ## 11. Security and data protection
 
 - Encrypt device private keys as in section 5; master key outside the database.
 - Application role has no rights to alter `audit_log` or `zimra_calls`.
-- Consider Postgres row-level security keyed on `vendor_id` as a second barrier **[assumption]**.
+- Consider Postgres row-level security keyed on `business_id` as a second barrier **[assumption]**.
 - Buyer details are personal data. Check Zimbabwe data-protection rules for retention and access before real customers.
 - Backups: encrypted, with a restore test. A lost key means re-registering the device with ZIMRA.
 
@@ -285,11 +274,11 @@ Every signing, key creation, key access, certificate renewal, device status chan
 ## 13. Open decisions
 
 1. Confirm QR and signature examples against ZIMRA's test service and real returned data.
-2. Whether the same TIN may appear under two vendors (depends on ZIMRA's multi-tenant answer).
+2. Business account provisioning and any future multi-user business membership model.
 3. Which queue library, and whether it needs the direct connection.
 4. Retention period for receipts and logs.
 5. Whether to use row-level security from the start.
-6. Whether `users` lives here or in an auth provider.
+6. Whether dashboard identity mapping lives here or only in the auth provider.
 
 ## 14. Next documents
 

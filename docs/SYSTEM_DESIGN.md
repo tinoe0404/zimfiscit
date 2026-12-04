@@ -1,25 +1,27 @@
 # System Design: Fiscal Gateway MVP
 
-Status: draft v0.1, 4 December 2026
-Scope: a hosted API that lets POS and accounting vendors fiscalise sales with ZIMRA's FDMS, plus monitoring.
+Status: draft v0.2, 4 December 2026
+Scope: a business-facing fiscalization platform with a dashboard and business-scoped POS/ERP API integrations.
 
 ## 1. What is verified and what is assumed
 
 - **Verified (ZIMRA Gateway API spec v7.2, sections 1 to 10 read):** device registration, mutual TLS, fiscal day lifecycle, receipt validation colours, offline file mode, error codes, counters, device requirements.
 - **Read and visually checked against the PDF:** spec sections 11 to 13 cover QR construction, CSR/certificate examples and receipt/fiscal-day signing rules. Their worked examples contain unresolved inconsistencies; no signing or hash implementation is verified.
 - **Assumed:** the stack, hosting, queue behaviour, alert channels and all timings below. Marked **[assumption]**.
-- **Unconfirmed, informal:** one person told us one provider can serve many businesses' devices. ZIMRA has not confirmed this in writing.
+- **Product decision:** one business per account, with multiple fiscal devices. POS/ERP integrations act for that business using credentials scoped to it.
+- **Selected:** Google OAuth through Auth.js (NextAuth) for dashboard sign-in, with a Next.js BFF between the browser and FastAPI. Business-account provisioning and whether multiple human users per business are needed remain undecided. The MVP documents the business account holder only; staff roles are not included.
 
 ## 2. MVP goals and non-goals
 
 Goals
-- One simple API call turns an invoice into a ZIMRA fiscal receipt with QR and verification code.
+- A business account holder can create an invoice in the dashboard or connect a POS/ERP integration scoped to that business.
+- Turn a validated invoice into a ZIMRA fiscal receipt with QR and verification code, once the protocol is verified.
 - Never break the receipt chain. Never lose or duplicate a receipt.
 - Open and close fiscal days automatically.
-- Tell the vendor early when something is about to go wrong, and how to fix it.
+- Tell the business account holder early when something is about to go wrong, and how to fix it.
 
 Non-goals for the MVP
-- Our own POS or accounting UI.
+- A full POS, inventory, accounting or stock-management product. The dashboard includes only the invoice-entry workflow needed to fiscalize a sale.
 - Hardware devices, or ZIMRA's Offline operating mode (batch file upload).
 - Buyer-side invoice checking.
 - Fuel fiscal devices (SI 88 of 2026).
@@ -28,19 +30,34 @@ Non-goals for the MVP
 ## 3. Components
 
 ```
- Vendor POS / ERP
-        |  HTTPS + API key
-        v
- +-------------+      +-------------+      +--------------------+
- |  API        | ---> |  Postgres   | <--- |  Worker            | --mTLS--> ZIMRA FDMS
- |  (FastAPI)  |      |  (Neon)     |      |  signer, scheduler |
- +-------------+      +-------------+      +--------------------+
-        ^                    ^                      |
-        |                    |                      v
- +-------------+             |              Alerts (email, WhatsApp)
- | Dashboard   |-------------+
- | (Next.js)   |
- +-------------+
+ Business account holder        POS / ERP integration
+        | Auth.js session                | business API key
+        v                                |
+ +-------------+                         |
+ | Dashboard   |                         |
+ | (Next.js)   |                         |
+ +------+------+                         |
+        |                                 |
+        v                                 |
+ +-------------+                          |
+ | BFF         |                          |
+ | (Next.js)   |                          |
+ +------+------+                          |
+        +----------------+----------------+
+                         v
+                  +-------------+      +--------------------+
+                  | API         | ---> | Postgres           |
+                  | (FastAPI)   |      | (Neon)             |
+                  +-------------+      +---------+----------+
+                                                ^
+                                                |
+                                      +---------+----------+
+                                      | Worker             | --mTLS--> ZIMRA FDMS
+                                      | signer, scheduler  |
+                                      +---------+----------+
+                                                |
+                                                v
+                                         Alerts (email)
 ```
 
 | Component | Tech | Responsibility |
@@ -48,15 +65,20 @@ Non-goals for the MVP
 | API | Python, FastAPI | Auth, validate invoices, store them, return receipt data, expose status |
 | Worker | Python | Sign receipts, call ZIMRA, run fiscal day scheduler, retries, alert checks |
 | Database | Postgres (Neon, direct connection for the worker) | Source of truth for devices, days, receipts, queue state, audit |
-| Dashboard | Next.js on Vercel **[assumption]** | Device status, receipt errors, alerts, vendor settings |
+| Dashboard | Next.js on Vercel **[assumption]** | Google OAuth sign-in via Auth.js; business profile, invoice entry, devices, receipt errors, alerts, integration settings |
+| BFF | Next.js server-side route handlers | Validate the Auth.js session, resolve its Google subject to a business, and call FastAPI without exposing service credentials to the browser |
 | Secrets | Host secret manager **[assumption]** | Master key that encrypts device private keys |
 
 API and worker are separate processes from one codebase. Only the worker holds decrypted keys and talks to ZIMRA.
 
-## 4. Data hierarchy
+## 4. Tenant and data hierarchy
 
-Vendor (our customer) → Business (the taxpayer) → Device (one registered fiscal device, one certificate, one fiscal day sequence).
+Business account (one taxpayer) → Device (one registered fiscal device, one certificate, one fiscal day sequence).
 
+- A business is the tenant boundary. A business account can own multiple devices.
+- A dashboard session or API key resolves to one business on the server. Callers cannot select a different business by supplying a `business_id`.
+- The dashboard browser reaches FastAPI only through the BFF. Protected business routes remain unavailable until the BFF-to-API trust mechanism and Google-subject-to-business mapping are implemented.
+- A POS/ERP provider is an integration client, not a tenant. Its credential is issued for the business that authorized it.
 - Every ZIMRA call is made for one `deviceID` with that device's certificate.
 - Counters, the hash chain and fiscal days are all per device.
 - Detailed tables go in `DATABASE_DESIGN.md`.
@@ -64,19 +86,19 @@ Vendor (our customer) → Business (the taxpayer) → Device (one registered fis
 ## 5. Device onboarding
 
 1. The business registers the device on ZIMRA's portal and receives a device ID and an 8-character activation key. (Spec 2.1.)
-2. The vendor sends us device ID, activation key and serial number.
-3. We call `verifyTaxpayerInformation` so the vendor can confirm the right taxpayer. (No certificate needed.)
+2. The business account holder enters the device ID, activation key and serial number in the dashboard, or an authorized business integration submits them.
+3. We call `verifyTaxpayerInformation` so the account holder can confirm the taxpayer. (No certificate needed.)
 4. The worker generates a key pair (ECDSA P-256, ZIMRA's first preference) and a certificate signing request. The subject common name must be `ZIMRA-<serial>-<10-digit zero-padded device ID>`, and any other subject fields must be C=ZW, O=Zimbabwe Revenue Authority, S=Zimbabwe, or registration is rejected.
 5. We call `registerDevice` and store the certificate. The private key is encrypted before storage (section 9).
 6. We call `getConfig` and store: taxpayer name and TIN, VAT number, branch details, operating mode, maximum fiscal day hours, day-end notification hours, applicable taxes, certificate expiry, QR base URL.
 
-Every request carries `DeviceModelName` and `DeviceModelVersionNo`, which must be registered with ZIMRA. Unregistered or blacklisted models are rejected (DEV06, DEV04). **How ZIMRA handles one model serving many taxpayers is the top open risk.**
+Every request carries `DeviceModelName` and `DeviceModelVersionNo`, which must be registered with ZIMRA. Unregistered or blacklisted models are rejected (DEV06, DEV04). **Whether the registered platform model can serve devices for multiple taxpayer accounts remains an external ZIMRA question.**
 
 ## 6. Receipt flow
 
 ```
-POST /v1/receipts  (idempotency key = invoiceNo)
-  1. API validates the payload against our rules (section 7) and rejects bad input with a clear message.
+POST /v1/devices/{device_id}/receipts  (idempotency key = invoiceNo)
+  1. The dashboard or business-scoped integration submits a complete invoice; the API validates it against our rules (section 7).
   2. API stores the request, status = queued, returns 202 or waits up to a short limit for the result.
   3. Worker takes the next job for that device (one at a time per device).
   4. Inside one database transaction with the device row locked:
@@ -87,7 +109,7 @@ POST /v1/receipts  (idempotency key = invoiceNo)
        - save status = signed
   5. Worker submits to ZIMRA (submitReceipt) in ascending global number order.
   6. On success: save the FDMS receiptID, server signature, validation colour. Status = accepted.
-  7. API/webhook returns receipt data: verification code, QR data, FDMS receipt ID.
+  7. API/webhook returns verified receipt data and the FDMS receipt ID.
 ```
 
 Rules this follows from the spec
@@ -98,7 +120,7 @@ Rules this follows from the spec
 - Receipt dates must not run backwards or into the future beyond ZIMRA's allowed difference.
 - Timestamps are Zimbabwe local time without a zone.
 
-Sync or async **[assumption]**: respond within about 5 seconds if ZIMRA answers; otherwise return 202 with the signed receipt data and status `pending`. The receipt is already valid to print because it is signed and numbered; FDMS acceptance follows.
+Sync or async **[assumption]**: decide after measuring ZIMRA latency. Do not promise that a receipt is valid to print before the required signing behavior and the accepted/printable status are verified with ZIMRA.
 
 ## 7. Invoice validation before signing
 
@@ -120,7 +142,7 @@ States: Closed → Opened → CloseInitiated → Closed, or CloseFailed (then re
 Scheduler
 - Before opening: call `getConfig` and `getStatus` to reconcile with ZIMRA's state. ZIMRA is the source of truth.
 - Open at a per-device time **[assumption: default 05:00 local]**. Opening needs the previous day to be closed.
-- Close before the maximum day length from `getConfig`. After that length the device must stop issuing receipts. Warn the vendor at the day-end notification hours.
+- Close before the maximum day length from `getConfig`. After that length the device must stop issuing receipts. Warn the business account holder at the day-end notification hours.
 - Closing needs a connection. It sends fiscal counters and a signed day report. A Grey or Red receipt in the day makes ZIMRA refuse the close.
 - If the close fails, correct and resubmit (no limit). If it cannot be fixed, ZIMRA's public portal or a ZIMRA officer can close it manually. The dashboard shows these steps.
 - Call `ping` at the interval ZIMRA returns.
@@ -134,7 +156,7 @@ Fiscal counters kept per device per day: sales, sales tax, credit notes, credit 
 - Only the worker's signing module decrypts keys, in memory, only to sign. Never log, export or return keys.
 - Database stores a `key_reference`, not the key, so a customer-held key or HSM can be added later.
 - Renew certificates automatically, starting 30 days before expiry (spec recommends a month). After expiry every call fails.
-- API keys: one per vendor, hashed in the database; device-scoped tokens optional. A vendor can never read another vendor's data.
+- Integration API keys are business-scoped and hashed in the database; device-scoped keys may further restrict access. Never allow one key to read another business's data.
 - Audit log of every signing and key access.
 - Back up encrypted keys and test a restore. A lost key means re-registering the device.
 - Check Zimbabwe data-protection rules for holding keys for others before real customers.
@@ -150,7 +172,7 @@ Fiscal counters kept per device per day: sales, sales tax, credit notes, credit 
 | Receipt accepted but Red | Show the rule code (for example RCPT026 wrong tax amount) with a plain-language fix; corrections go through a credit note |
 | Receipt Yellow | Log it; it does not block close |
 | Day close failed | Show the error code, resubmit; if stuck, show manual close steps |
-| Our server down | The vendor retries with the same idempotency key; no duplicates |
+| Our server down | The integration retries with the same idempotency key; no duplicates |
 
 ## 11. Monitoring and alerts
 
@@ -173,7 +195,7 @@ Check every minute **[assumption]**; alert by email first, WhatsApp later.
 
 ## 13. Testing
 
-Run against ZIMRA's test environment, and build our own simulator for the vendor sandbox that copies ZIMRA's colours and error codes.
+Run against ZIMRA's test environment, and build our own simulator for POS/ERP integrations that copies ZIMRA's colours and error codes.
 
 Scenarios to pass before any customer:
 - Register, config, open day, one valid receipt, close day.

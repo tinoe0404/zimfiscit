@@ -1,6 +1,6 @@
 # API Spec: Fiscal Gateway MVP
 
-Status: draft v0.1, 4 December 2026
+Status: draft v0.2, 4 December 2026
 Follows `SYSTEM_DESIGN.md` and `DATABASE_DESIGN.md`.
 
 ## 1. What is verified and what is assumed
@@ -20,10 +20,14 @@ Follows `SYSTEM_DESIGN.md` and `DATABASE_DESIGN.md`.
 
 ## 3. Authentication
 
-- Header: `Authorization: Bearer <api_key>`.
-- A **vendor key** reaches all of that vendor's businesses and devices. A **device key** reaches one device only.
+- Dashboard sign-in uses Google OAuth through Auth.js (NextAuth). The browser holds only the Auth.js session cookie; it never receives backend service credentials.
+- The server-side session includes Google's stable subject as `session.user.id`; this identifier is not itself authorization.
+- Dashboard requests to FastAPI go through a Next.js backend-for-frontend (BFF). Each BFF route must validate the Auth.js session and resolve its Google subject to a business server-side before accessing business data. The BFF-to-FastAPI trust mechanism and account-provisioning flow must be completed before protected business endpoints are exposed.
+- POS/ERP integrations use `Authorization: Bearer <business_api_key>`. Each key is associated with exactly one business; a device-scoped key may be restricted to one device.
 - Keys are shown once on creation and stored hashed.
-- A vendor can never see another vendor's data. Wrong or foreign IDs return `404`, not `403`, so IDs cannot be probed.
+- The authenticated Google subject or API key determines business scope. Do not accept `business_id` from a caller to select a tenant. Wrong or foreign resource IDs return `404`, not `403`, so IDs cannot be probed.
+- The initial human actor is the business account holder. Staff users and roles are outside the MVP until confirmed.
+- API-key management is available only in the authenticated dashboard: `GET /api-keys`, `POST /api-keys`, and `DELETE /api-keys/{id}` (revoke). The request never accepts a business ID; new keys inherit the session's business scope.
 
 ## 4. Errors
 
@@ -44,7 +48,7 @@ Format follows RFC 7807, the same style ZIMRA uses:
 | Status | Meaning |
 | --- | --- |
 | 400 | Malformed JSON or missing required field |
-| 401 | Missing or invalid API key |
+| 401 | Missing or invalid dashboard session or API key |
 | 404 | Not found, or not yours |
 | 409 | Invoice number reused with a different body; or an action not allowed in the current state |
 | 422 | Valid JSON that breaks a fiscal rule. `zimra_rule` names the ZIMRA rule where one applies |
@@ -59,12 +63,12 @@ We reject at our door whatever ZIMRA would mark **Red**, because a Red receipt s
 
 - Same `invoice_no` + same body → we return the stored receipt. No new number is used.
 - Same `invoice_no` + different body → `409`.
-- This makes it safe for a vendor's POS to retry after a timeout or crash.
+- This makes it safe for the business's POS/ERP integration to retry after a timeout or crash.
 
 ## 6. Devices
 
 ### Create and register a device
-`POST /businesses/{business_id}/devices`
+`POST /devices`
 
 ```json
 {
@@ -94,7 +98,7 @@ Response `201`:
 }
 ```
 
-Provide a **dry-run** option: `POST /businesses/{id}/devices/verify` returns the taxpayer details so the vendor can confirm the right business before registering. (Maps to `verifyTaxpayerInformation`.)
+Provide a **dry-run** option: `POST /devices/verify` returns taxpayer details so the business account holder can confirm the right taxpayer before registering. (Maps to `verifyTaxpayerInformation`.)
 
 Errors: `DEVICE_ACTIVATION_KEY_INVALID` (ZIMRA DEV02), `DEVICE_CSR_INVALID` (DEV03), `DEVICE_MODEL_NOT_REGISTERED` (DEV06), `DEVICE_MODEL_BLACKLISTED` (DEV04), `TAXPAYER_NOT_ACTIVE` (DEV05).
 
@@ -102,7 +106,8 @@ Errors: `DEVICE_ACTIVATION_KEY_INVALID` (ZIMRA DEV02), `DEVICE_CSR_INVALID` (DEV
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /devices` | List devices, filter by `business_id`, `status` |
+| `GET /business` | Get the authenticated business profile and taxpayer configuration |
+| `GET /devices` | List devices in the authenticated business, filter by `status` |
 | `GET /devices/{id}` | One device with live health (section 10) |
 | `POST /devices/{id}/sync-config` | Re-run `getConfig` (needed when the taxpayer gets a VAT number, or rates change) |
 | `POST /devices/{id}/renew-certificate` | Renew now. Runs automatically 30 days before expiry **[assumption]** |
@@ -153,7 +158,7 @@ Field notes (all from ZIMRA's receipt model):
 - `tax_id` must match a rate from the device's `taxes`. Our `tax_code` letter (A, B, C) is filled in for you **[assumption]**.
 - `type: Discount` lines carry a negative price.
 - `payments[].method`: `Cash`, `Card`, `MobileWallet`, `Coupon`, `Credit`, `BankTransfer`, `Other`. For cash, send the amount without change given.
-- We compute tax amounts and the tax table from the lines and send the vendor the result. If the vendor also sends `taxes`, we compare and reject on mismatch (RCPT026, RCPT027).
+- We compute tax amounts and the tax table from the lines and return the result. If an integration also sends `taxes`, we compare and reject on mismatch (RCPT026, RCPT027).
 
 **Credit and debit notes** add:
 
@@ -219,7 +224,7 @@ Receipts cannot be edited or deleted. To correct one, issue a credit note, then 
 
 ## 8. Fiscal days
 
-Days open and close automatically. These endpoints let the vendor see state and act when needed.
+Days open and close automatically. These endpoints let the business account holder or its authorized integration see state and act when needed.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -243,7 +248,7 @@ Events:
 - `device.certificate_expiring`, `device.certificate_renewed`, `device.blocked`
 - `alert.opened`, `alert.resolved`
 
-Each delivery carries a signature header (`X-Signature`, HMAC-SHA256 of the body with the endpoint secret **[assumption]**) and an event ID so the vendor can ignore duplicates. Failed deliveries retry with backoff.
+Each delivery carries a signature header (`X-Signature`, HMAC-SHA256 of the body with the endpoint secret **[assumption]**) and an event ID so the integration can ignore duplicates. Failed deliveries retry with backoff. Endpoints are owned by one business.
 
 ## 10. Health and alerts
 
@@ -293,12 +298,13 @@ We provide thin clients in TypeScript and Python that:
 
 ## 14. Open decisions
 
-1. QR and verification code formats (spec section 11).
-2. Response wait time and `202` behaviour, after we see real ZIMRA latency from our hosting region.
-3. Whether vendors must send `taxes` or we always compute them.
-4. Receipt rendering: our PDF or text only for the MVP.
-5. Rate limits and webhook signing method.
-6. How ZIMRA treats one provider registering many taxpayers' devices (affects device creation and the model headers).
+1. Business account provisioning and whether more than one human user per business is required.
+2. QR and verification code formats (spec section 11).
+3. Response wait time and `202` behaviour, after we see real ZIMRA latency from our hosting region.
+4. Whether integrations must send `taxes` or we always compute them.
+5. Receipt rendering: our PDF or text only for the MVP.
+6. Rate limits and webhook signing method.
+7. How ZIMRA treats one registered platform model serving multiple taxpayer accounts.
 
 ## 15. Next document
 
