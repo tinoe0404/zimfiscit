@@ -1,0 +1,67 @@
+# MVP Build Requirements
+
+Status: draft v0.1, 4 December 2026
+
+## 1. Documentation set
+
+- [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md): architecture, components and reliability rules.
+- [DATABASE_DESIGN.md](DATABASE_DESIGN.md): tables, concurrency and key storage.
+- [API_SPEC.md](API_SPEC.md): HTTP API contract and MVP behaviour.
+- [ROADMAP.md](ROADMAP.md): implementation phases and gates.
+- [FISCAL_DEVICE_GATEWAY_API_V7.2.md](FISCAL_DEVICE_GATEWAY_API_V7.2.md): searchable extraction of ZIMRA's 77-page source PDF.
+- [Fiscal Device Gateway API v7.2 - clients (1).pdf](Fiscal%20Device%20Gateway%20API%20v7.2%20-%20clients%20(1).pdf): original source document.
+
+## 2. Verified from ZIMRA sections 11 to 13
+
+- Use ECDSA P-256 first or RSA 2048.
+- Generate and store the SHA-256 hash and private-key signature for each receipt and fiscal-day report.
+- Concatenate signing fields in the documented order, without separators.
+- Use cents for receipt totals and tax/fiscal counter amounts.
+- Format integer tax percentages as `15.00`; format decimal percentages with a dot and two decimal places.
+- Include `previousReceiptHash` for every receipt after the first in a fiscal day.
+- QR data is the first 16 characters of the MD5 of the hexadecimal `ReceiptDeviceSignature`.
+- Format device ID and global receipt number to 10 digits. Format receipt date as `ddMMyyyy`.
+- Append QR components to `qrUrl` after ensuring it ends with `/`.
+- The CSR common name is `ZIMRA-<serial>-<10-digit zero-padded device ID>`.
+- Any provided CSR country, organisation or state fields must be `ZW`, `Zimbabwe Revenue Authority` and `Zimbabwe`.
+
+## 3. Inputs needed before implementation
+
+The MVP can start without inventing a final UI, but it cannot be end-to-end tested without these:
+
+1. ZIMRA test-environment account and test-device access.
+2. One test device ID, serial number and activation key.
+3. Written confirmation that the registered device model may serve many taxpayers, or the first customer registration model ZIMRA requires.
+4. Hosting decision for the FastAPI API and long-running Python worker.
+5. Domain names for production and sandbox API endpoints.
+6. Preferred secret manager and Postgres host.
+7. Email provider and sender identity for alerts.
+8. Confirmation of the first design partner and their POS/ERP integration shape.
+
+## 4. Technical decisions
+
+These are implementation defaults for the first build; change them only if ZIMRA or infrastructure testing requires it:
+
+- Python/FastAPI plus SQLAlchemy/Alembic.
+- Postgres/Neon with the worker using the direct database connection.
+- ECDSA P-256 for new device keys.
+- Managed private keys encrypted with AES-GCM and a host secret manager master key.
+- One worker replica initially, protected by database device-row locks.
+- Next.js dashboard and Vercel after the API and worker prove reliable.
+- Email alerts before WhatsApp.
+- No customer-held keys or HSM support in the MVP.
+
+## 5. First implementation slice
+
+Build and verify this slice before adding the dashboard or public vendor API:
+
+1. Database migrations and per-device locking.
+2. ZIMRA registration, CSR, certificate, `getConfig` and `ping` client.
+3. Receipt signing and QR/verification code generation.
+4. One device, one fiscal day, one valid receipt and one close.
+5. Unit tests for the section 13 examples.
+6. ZIMRA test-environment end-to-end test.
+
+## 6. External blockers
+
+The current repository is documentation-only. Building the service itself still needs source code plus credentials and infrastructure. ZIMRA test access is the most important blocker because it validates registration, signing, and fiscal-day closing; the rest can proceed with the simulator in parallel.

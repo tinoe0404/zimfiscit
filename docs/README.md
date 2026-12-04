@@ -1,0 +1,16 @@
+# ZIMFISCIT MVP Documentation
+
+This folder contains the current MVP design and the ZIMRA source documentation.
+
+## Start here
+
+- [MVP build requirements](MVP_BUILD_REQUIREMENTS.md)
+- [Roadmap](ROADMAP.md)
+- [System design](SYSTEM_DESIGN.md)
+- [API spec](API_SPEC.md)
+- [Database design](DATABASE_DESIGN.md)
+
+## ZIMRA source
+
+- [Searchable extracted API spec](FISCAL_DEVICE_GATEWAY_API_V7.2.md)
+- [Original PDF](Fiscal%20Device%20Gateway%20API%20v7.2%20-%20clients%20(1).pdf)

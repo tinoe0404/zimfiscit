@@ -1,0 +1,303 @@
+# API Spec: Fiscal Gateway MVP
+
+Status: draft v0.1, 4 December 2026
+Follows `SYSTEM_DESIGN.md` and `DATABASE_DESIGN.md`.
+
+## 1. What is verified and what is assumed
+
+- **Verified (ZIMRA Gateway API spec v7.2, sections 1 to 10):** the receipt, buyer, line, tax and payment fields, the validation rule codes and the fiscal day states this API maps to.
+- **Verified:** spec sections 11 to 13 define QR construction, CSR/certificate requirements and receipt/fiscal-day signing rules.
+- **Assumed:** URL layout, field names that are ours, timeouts, rate limits, webhook design. Marked **[assumption]**.
+
+## 2. Conventions
+
+- Base URL **[assumption]**: `https://api.<our-domain>/v1`. JSON only. HTTPS only.
+- Field names: `snake_case`. Amounts are **strings** with a decimal point (`"28.75"`), never JSON floats, so no rounding errors.
+- Dates we send back: ISO 8601 UTC. Dates tied to ZIMRA (`receipt_date`, fiscal day times) are Zimbabwe local time with no zone, as ZIMRA stores them, and are named `*_local`.
+- Currency: ISO 4217 (`USD`, `ZWG`).
+- IDs: our IDs are UUIDs. ZIMRA's IDs are returned as `zimra_*` fields.
+- Pagination: `?limit=50&cursor=...`, newest first. Maximum limit 100 **[assumption]**.
+
+## 3. Authentication
+
+- Header: `Authorization: Bearer <api_key>`.
+- A **vendor key** reaches all of that vendor's businesses and devices. A **device key** reaches one device only.
+- Keys are shown once on creation and stored hashed.
+- A vendor can never see another vendor's data. Wrong or foreign IDs return `404`, not `403`, so IDs cannot be probed.
+
+## 4. Errors
+
+Format follows RFC 7807, the same style ZIMRA uses:
+
+```json
+{
+  "type": "https://docs.<our-domain>/errors/invalid-receipt",
+  "title": "Receipt total does not match the lines",
+  "status": 422,
+  "code": "RECEIPT_TOTAL_MISMATCH",
+  "zimra_rule": "RCPT019",
+  "field": "lines",
+  "detail": "Sum of line totals is 28.75 but receipt total is 29.00."
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| 400 | Malformed JSON or missing required field |
+| 401 | Missing or invalid API key |
+| 404 | Not found, or not yours |
+| 409 | Invoice number reused with a different body; or an action not allowed in the current state |
+| 422 | Valid JSON that breaks a fiscal rule. `zimra_rule` names the ZIMRA rule where one applies |
+| 429 | Rate limit **[assumption]** |
+| 503 | We cannot accept work right now. Retry with the same idempotency key |
+
+We reject at our door whatever ZIMRA would mark **Red**, because a Red receipt stops the fiscal day from closing.
+
+## 5. Idempotency
+
+`invoice_no` is the idempotency key, because ZIMRA requires it to be unique per taxpayer (RCPT013).
+
+- Same `invoice_no` + same body → we return the stored receipt. No new number is used.
+- Same `invoice_no` + different body → `409`.
+- This makes it safe for a vendor's POS to retry after a timeout or crash.
+
+## 6. Devices
+
+### Create and register a device
+`POST /businesses/{business_id}/devices`
+
+```json
+{
+  "environment": "test",
+  "zimra_device_id": 1234567,
+  "serial_no": "SN-001",
+  "activation_key": "AB12CD34",
+  "day_open_time_local": "05:00"
+}
+```
+
+Steps we run: `verifyTaxpayerInformation`, key and CSR creation, `registerDevice`, `getConfig`. The activation key is not stored after use.
+
+Response `201`:
+
+```json
+{
+  "id": "dev_...",
+  "status": "active",
+  "zimra_device_id": 1234567,
+  "taxpayer": { "name": "ACME Pharmacy", "tin": "1234567890", "vat_number": "123456789" },
+  "branch": { "name": "Harare CBD", "address": { "province": "", "city": "", "street": "", "house_no": "" } },
+  "operating_mode": "Online",
+  "day_max_hrs": 24,
+  "certificate_valid_till": "2027-12-01",
+  "taxes": [ { "tax_id": 1, "tax_name": "Standard rated 15.5%", "tax_percent": "15.50", "valid_from": "2026-01-01" } ]
+}
+```
+
+Provide a **dry-run** option: `POST /businesses/{id}/devices/verify` returns the taxpayer details so the vendor can confirm the right business before registering. (Maps to `verifyTaxpayerInformation`.)
+
+Errors: `DEVICE_ACTIVATION_KEY_INVALID` (ZIMRA DEV02), `DEVICE_CSR_INVALID` (DEV03), `DEVICE_MODEL_NOT_REGISTERED` (DEV06), `DEVICE_MODEL_BLACKLISTED` (DEV04), `TAXPAYER_NOT_ACTIVE` (DEV05).
+
+### Other device endpoints
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /devices` | List devices, filter by `business_id`, `status` |
+| `GET /devices/{id}` | One device with live health (section 10) |
+| `POST /devices/{id}/sync-config` | Re-run `getConfig` (needed when the taxpayer gets a VAT number, or rates change) |
+| `POST /devices/{id}/renew-certificate` | Renew now. Runs automatically 30 days before expiry **[assumption]** |
+| `PATCH /devices/{id}` | Change `day_open_time_local`, alert contacts |
+
+## 7. Receipts
+
+### Create a receipt
+`POST /devices/{device_id}/receipts`
+
+```json
+{
+  "type": "FiscalInvoice",
+  "invoice_no": "INV-2026-001256",
+  "currency": "USD",
+  "prices_include_tax": true,
+  "receipt_date_local": "2026-12-04T10:15:00",
+  "lines": [
+    {
+      "type": "Sale",
+      "hs_code": "30049099",
+      "name": "Paracetamol 500mg x24",
+      "quantity": "2",
+      "unit_price": "3.00",
+      "total": "6.00",
+      "tax_id": 1
+    }
+  ],
+  "payments": [ { "method": "Cash", "amount": "6.00" } ],
+  "buyer": {
+    "register_name": "Company ABC Ltd",
+    "trade_name": "ABC Store",
+    "tin": "1987012311",
+    "vat_number": "198701211",
+    "address": { "province": "Harare", "city": "Harare", "street": "12 Example St", "house_no": "12" },
+    "contacts": { "email": "accounts@example.com", "phone": "+263..." }
+  },
+  "notes": null,
+  "print_form": "Receipt48"
+}
+```
+
+Field notes (all from ZIMRA's receipt model):
+- `type`: `FiscalInvoice`, `CreditNote`, `DebitNote`.
+- `receipt_date_local` is optional; we use the server's Zimbabwe time if absent. It cannot run backwards from the last receipt or beyond the allowed future difference.
+- `hs_code`: required for VAT-registered businesses. 8 digits on zero-rated or exempt lines, 4 or 8 otherwise.
+- `buyer`: optional. If sent, `register_name` and `tin` are both required (RCPT043). `vat_number` is optional.
+- `tax_id` must match a rate from the device's `taxes`. Our `tax_code` letter (A, B, C) is filled in for you **[assumption]**.
+- `type: Discount` lines carry a negative price.
+- `payments[].method`: `Cash`, `Card`, `MobileWallet`, `Coupon`, `Credit`, `BankTransfer`, `Other`. For cash, send the amount without change given.
+- We compute tax amounts and the tax table from the lines and send the vendor the result. If the vendor also sends `taxes`, we compare and reject on mismatch (RCPT026, RCPT027).
+
+**Credit and debit notes** add:
+
+```json
+"credit_debit_ref": { "receipt_id": "rec_..." },
+"notes": "Customer returned 1 unit"
+```
+
+or `{ "zimra_receipt_id": 99887766 }`, or `{ "device_id": ..., "receipt_global_no": ..., "fiscal_day_no": ... }`. `notes` is mandatory. The original must be on FDMS, no older than 12 months, in the same currency, with only tax lines the original used, and total credit must not exceed the original.
+
+**Response timing [assumption]:** we wait up to 5 seconds for ZIMRA's answer.
+- Accepted in time → `201` with `status: "accepted"`.
+- Signed but ZIMRA not answered yet → `202` with `status: "signed"`. The receipt is numbered and signed, so it can be printed. FDMS acceptance follows, and a webhook confirms it.
+- Send `Prefer: respond-async` to always get `202` straight after signing.
+
+Response:
+
+```json
+{
+  "id": "rec_...",
+  "status": "accepted",
+  "type": "FiscalInvoice",
+  "invoice_no": "INV-2026-001256",
+  "device_id": "dev_...",
+  "fiscal_day_no": 45,
+  "receipt_counter": 7,
+  "receipt_global_no": 1112,
+  "receipt_date_local": "2026-12-04T10:15:00",
+  "currency": "USD",
+  "total": "6.00",
+  "taxes": [ { "tax_id": 1, "tax_percent": "15.50", "tax_amount": "0.81", "sales_amount_with_tax": "6.00" } ],
+  "verification_code": "4C8B-E276-6333-0417",
+  "qr_data": "<per ZIMRA spec section 11>",
+  "qr_url": "<base URL from getConfig + data>",
+  "fdms": {
+    "receipt_id": 123456789,
+    "server_date": "2026-12-04T08:15:02Z",
+    "validation_color": "Green",
+    "validation_errors": []
+  },
+  "created_at": "2026-12-04T08:15:01Z"
+}
+```
+
+`verification_code` and `qr_data` follow spec section 11:
+- `verification_code` is the receipt QR data formatted as groups of four hexadecimal characters separated by `-`.
+- `qr_data` is the first 16 characters of the MD5 of the hexadecimal `ReceiptDeviceSignature`.
+- Zero-pad the 10-digit device ID and 10-digit global receipt number.
+- The QR URL is `qrUrl + deviceID + ddMMyyyy + receiptGlobalNo + qrData`, with `/` appended to `qrUrl` first.
+
+### Other receipt endpoints
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /receipts/{id}` | One receipt, including FDMS result |
+| `GET /devices/{id}/receipts` | List; filter by `fiscal_day_no`, `status`, `validation_color`, `invoice_no` |
+| `GET /receipts/{id}/render?form=Receipt48` | Printable view as text or PDF, with QR **[assumption]** |
+| `POST /receipts/{id}/retry` | Re-submit a receipt stuck in `signed` or `failed`. Safe to repeat; ZIMRA returns the original acknowledgement for a duplicate |
+
+Receipts cannot be edited or deleted. To correct one, issue a credit note, then a new invoice.
+
+## 8. Fiscal days
+
+Days open and close automatically. These endpoints let the vendor see state and act when needed.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /devices/{id}/fiscal-day` | Current day: number, status, opened time, hours left before the maximum, receipt count, any Red or Grey count |
+| `GET /devices/{id}/fiscal-days` | History |
+| `GET /fiscal-days/{id}/counters` | Fiscal counters for that day |
+| `POST /devices/{id}/fiscal-day/open` | Open now, if the previous day is closed |
+| `POST /devices/{id}/fiscal-day/close` | Start close now |
+
+Day status values: `Opened`, `CloseInitiated`, `Closed`, `CloseFailed`.
+
+Close errors we return: `DAY_HAS_GREY_RECEIPTS`, `DAY_HAS_RED_RECEIPTS`, `DAY_COUNTERS_MISMATCH`, `DAY_BAD_CERTIFICATE_SIGNATURE`. When a day cannot be closed automatically, the response includes `manual_close_steps` explaining that the supplier can close it in ZIMRA's public portal or a ZIMRA officer can. If a day is past its maximum length, new receipts return `409` `FISCAL_DAY_EXPIRED`.
+
+## 9. Webhooks
+
+`POST /webhook-endpoints` with `{ "url": "...", "events": ["receipt.accepted", ...] }`. The signing secret is returned once.
+
+Events:
+- `receipt.accepted`, `receipt.rejected`, `receipt.invalid` (Red or Grey)
+- `fiscal_day.opened`, `fiscal_day.closed`, `fiscal_day.close_failed`
+- `device.certificate_expiring`, `device.certificate_renewed`, `device.blocked`
+- `alert.opened`, `alert.resolved`
+
+Each delivery carries a signature header (`X-Signature`, HMAC-SHA256 of the body with the endpoint secret **[assumption]**) and an event ID so the vendor can ignore duplicates. Failed deliveries retry with backoff.
+
+## 10. Health and alerts
+
+`GET /devices/{id}/health`:
+
+```json
+{
+  "status": "warning",
+  "certificate_valid_till": "2026-12-20",
+  "days_until_certificate_expiry": 16,
+  "fiscal_day": { "no": 45, "status": "Opened", "hours_left": 6.5 },
+  "queue": { "waiting": 0, "oldest_waiting_seconds": null },
+  "red_receipts": 0,
+  "grey_receipts": 0,
+  "last_ping_at": "2026-12-04T08:10:00Z",
+  "open_alerts": [ { "type": "certificate_expiring", "severity": "warning", "opened_at": "2026-12-04T06:00:00Z" } ]
+}
+```
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /alerts` | List, filter by `status`, `device_id`, `type` |
+| `POST /alerts/{id}/acknowledge` | Mark seen |
+| `GET /health` | Our own service status (public, no key) |
+
+Alert types match the database design: certificate expiring or expired, day not opened, day too long, close failed, queue behind, Red receipt, Grey receipt, ping failed, device blocked.
+
+## 11. Sandbox
+
+- A separate base URL **[assumption]**: `https://sandbox.<our-domain>/v1`, same endpoints and same shapes.
+- Runs against our own simulator, not ZIMRA, with fake taxpayers.
+- Magic values trigger errors, for example an `invoice_no` ending in `-RED` returns a Red receipt, `-GREY` a Grey one, `-TIMEOUT` simulates ZIMRA not answering. **[assumption]**
+- Real ZIMRA testing uses `environment: "test"` on a real device registered in ZIMRA's test environment.
+
+## 12. Limits and versioning
+
+- Rate limits **[assumption]**: 600 requests a minute per key, 20 receipt creates per second per device. Per-device receipt creation is serialised by the system anyway.
+- Request body maximum **[assumption]**: 1 MB.
+- Versioned by path (`/v1`). Fields can be added without a version change; removing or changing one needs `/v2`.
+
+## 13. Libraries
+
+We provide thin clients in TypeScript and Python that:
+- add the API key and an `Idempotency` retry loop keyed on `invoice_no`,
+- use decimal strings for money,
+- verify webhook signatures.
+
+## 14. Open decisions
+
+1. QR and verification code formats (spec section 11).
+2. Response wait time and `202` behaviour, after we see real ZIMRA latency from our hosting region.
+3. Whether vendors must send `taxes` or we always compute them.
+4. Receipt rendering: our PDF or text only for the MVP.
+5. Rate limits and webhook signing method.
+6. How ZIMRA treats one provider registering many taxpayers' devices (affects device creation and the model headers).
+
+## 15. Next document
+
+`ROADMAP.md`.
