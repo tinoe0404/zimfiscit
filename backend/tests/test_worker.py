@@ -44,6 +44,9 @@ class Store:
         self.events.append("retry")
         self.released = error
 
+    async def mark_failed(self, job, error) -> None:
+        self.events.append("failed")
+
 
 class Signer:
     def __init__(self, events: list[str]) -> None:

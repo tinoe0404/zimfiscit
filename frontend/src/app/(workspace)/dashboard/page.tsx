@@ -20,44 +20,58 @@ import { formatDateTime, formatMoney } from "@/lib/format";
 const chartValues = [34, 48, 41, 58, 52, 74, 62, 86, 69, 92, 80, 100];
 
 export default function DashboardPage() {
-  const { data } = useDashboard();
+  const { data, mode } = useDashboard();
   const openDays = data.fiscalDays.filter((day) => day.status === "Open").length;
   const acceptedReceipts = data.receipts.filter(
     (receipt) => receipt.status === "Accepted" || receipt.status === "Yellow",
   ).length;
   const alerts = data.alerts.filter((alert) => alert.status === "Open");
   const totalToday = useMemo(
-    () =>
-      data.fiscalDays
+    () => {
+      if (mode === "live") return null;
+      return data.fiscalDays
         .filter((day) => day.status === "Open")
-        .reduce((sum, day) => sum + day.totalAmount, 0),
-    [data.fiscalDays],
+        .reduce((sum, day) => sum + (day.totalAmount ?? 0), 0);
+    },
+    [data.fiscalDays, mode],
   );
 
   return (
     <>
       <PageHeader
-        eyebrow="FRIDAY, DECEMBER 4"
+        eyebrow={mode === "local-demo" ? "FRIDAY, DECEMBER 4" : "BUSINESS OVERVIEW"}
         title="Operations at a glance"
-        description="A clear view of your demo fiscal devices, receipts, and day activity."
-        action={
+        description={
+          mode === "local-demo"
+            ? "A clear view of your demo fiscal devices, receipts, and day activity."
+            : "Current stored business, device, receipt, fiscal-day, and alert records."
+        }
+        action={mode === "local-demo" ? (
           <Link className="button button-primary" href="/receipts/new">
             <Plus size={17} />
             Create demo receipt
           </Link>
-        }
+        ) : undefined}
       />
 
       <section aria-label="Key metrics" className="metrics-grid">
         <MetricCard
-          detail={`${data.devices.filter((device) => device.status === "Online").length} online now`}
+          detail={
+            mode === "local-demo"
+              ? `${data.devices.filter((device) => device.status === "Online").length} online in demo`
+              : `${data.devices.filter((device) => device.status === "Active").length} stored as active`
+          }
           icon={<Activity size={19} />}
           label="Fiscal devices"
           tone="blue"
           value={String(data.devices.length).padStart(2, "0")}
         />
         <MetricCard
-          detail={`${acceptedReceipts} demo records`}
+          detail={
+            mode === "local-demo"
+              ? `${acceptedReceipts} demo records`
+              : `${data.receipts.length} latest stored records`
+          }
           icon={<ReceiptText size={19} />}
           label="Receipts today"
           tone="green"
@@ -65,18 +79,22 @@ export default function DashboardPage() {
           value={String(data.receipts.length).padStart(2, "0")}
         />
         <MetricCard
-          detail={`${openDays} currently open`}
+          detail={`${openDays} stored as open`}
           icon={<Clock3 size={19} />}
           label="Fiscal days"
           tone="violet"
           value={String(data.fiscalDays.length).padStart(2, "0")}
         />
         <MetricCard
-          detail="Across open demo days"
+          detail={
+            mode === "local-demo"
+              ? "Across open demo days"
+              : "Not provided by the API"
+          }
           icon={<Wallet size={19} />}
           label="Recorded sales"
           tone="amber"
-          value={formatMoney(totalToday, "USD")}
+          value={totalToday === null ? "Unavailable" : formatMoney(totalToday, "USD")}
         />
       </section>
 
@@ -86,19 +104,32 @@ export default function DashboardPage() {
             <div>
               <div className="eyebrow">ACTIVITY</div>
               <h2>Sales overview</h2>
-              <p>Illustrative totals for open demo fiscal days.</p>
+              <p>
+                {mode === "local-demo"
+                  ? "Illustrative totals for open demo fiscal days."
+                  : "The current API does not provide consolidated fiscal-day sales totals."}
+              </p>
             </div>
             <span className="select-button">
               Today <span aria-hidden="true">⌄</span>
             </span>
           </div>
-          <div className="sales-total-row">
-            <div>
-              <div className="sales-total">{formatMoney(totalToday, "USD")}</div>
-              <div className="muted-copy">Demo total · USD</div>
+          {mode === "local-demo" ? (
+            <div className="sales-total-row">
+              <div>
+                <div className="sales-total">
+                  {formatMoney(totalToday ?? 0, "USD")}
+                </div>
+                <div className="muted-copy">Demo total · USD</div>
+              </div>
+              <div className="sales-change">Illustrative trend</div>
             </div>
-            <div className="sales-change">Illustrative trend</div>
-          </div>
+          ) : (
+            <div className="dashboard-load-state">
+              Sales totals are not available from the current API.
+            </div>
+          )}
+          {mode === "local-demo" && <>
           <div aria-label="Illustrative sales chart" className="chart-area" role="img">
             <div className="chart-y-labels">
               <span>$3k</span>
@@ -132,6 +163,7 @@ export default function DashboardPage() {
             <span className="chart-footnote-spacer" />
             <span>Sample data only</span>
           </div>
+          </>}
         </section>
 
         <section className="panel alerts-panel">
@@ -146,7 +178,11 @@ export default function DashboardPage() {
           </div>
           {alerts.length === 0 ? (
             <EmptyState
-              description="No open demo alerts right now. Try the service-issue scenario to explore an alert."
+              description={
+                mode === "local-demo"
+                  ? "No open demo alerts right now. Try the service-issue scenario to explore an alert."
+                  : "There are no stored open alerts."
+              }
               title="All clear"
             />
           ) : (
@@ -192,12 +228,16 @@ export default function DashboardPage() {
           </div>
           {data.receipts.length === 0 ? (
             <EmptyState
-              action={
+              action={mode === "local-demo" ? (
                 <Link className="button button-secondary" href="/receipts/new">
                   Create a demo receipt
                 </Link>
+              ) : undefined}
+              description={
+                mode === "local-demo"
+                  ? "Create a simulated receipt to explore how receipt activity appears."
+                  : "No receipts are stored for this business."
               }
-              description="Create a simulated receipt to explore how receipt activity appears."
               title="No receipts yet"
             />
           ) : (
@@ -242,7 +282,7 @@ export default function DashboardPage() {
         <section className="panel fleet-panel">
           <div className="panel-heading panel-heading-tight">
             <div>
-              <div className="eyebrow">DEVICE HEALTH</div>
+              <div className="eyebrow">{mode === "local-demo" ? "DEVICE HEALTH" : "DEVICE STATES"}</div>
               <h2>Fleet status</h2>
             </div>
             <Link aria-label="View devices" className="icon-link" href="/devices">
@@ -251,7 +291,11 @@ export default function DashboardPage() {
           </div>
           {data.devices.length === 0 ? (
             <EmptyState
-              description="Add a demo device to see it in the fleet list."
+              description={
+                mode === "local-demo"
+                  ? "Add a demo device to see it in the fleet list."
+                  : "No devices are linked to this business."
+              }
               title="No devices"
             />
           ) : (

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
+from zimfiscit.fdms import FdmsError
+
 
 @dataclass(frozen=True)
 class ReceiptJob:
@@ -13,6 +15,8 @@ class ReceiptJob:
     receipt_global_no: int
     invoice_no: str
     payload: dict[str, object]
+    claim_token: UUID | None = None
+    signed: SignedReceipt | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,8 @@ class ReceiptStore(Protocol):
 
     async def release_for_retry(self, job: ReceiptJob, error: Exception) -> None: ...
 
+    async def mark_failed(self, job: ReceiptJob, error: Exception) -> None: ...
+
 
 class ReceiptSigner(Protocol):
     async def sign(self, job: ReceiptJob) -> SignedReceipt: ...
@@ -69,13 +75,26 @@ class ReceiptWorker:
         if job is None:
             return False
 
-        signed = await self._signer.sign(job)
-        await self._store.mark_signed(job, signed)
+        if job.signed is None:
+            try:
+                signed = await self._signer.sign(job)
+            except Exception as error:
+                await self._store.mark_failed(job, error)
+                raise
+            await self._store.mark_signed(job, signed)
+        else:
+            signed = job.signed
         await self._store.mark_submitting(job)
         try:
             acknowledgement = await self._gateway.submit(signed)
         except (TimeoutError, ConnectionError) as error:
             await self._store.release_for_retry(job, error)
+            raise
+        except FdmsError as error:
+            if error.retryable:
+                await self._store.release_for_retry(job, error)
+            else:
+                await self._store.mark_failed(job, error)
             raise
 
         await self._store.mark_accepted(job, acknowledgement)

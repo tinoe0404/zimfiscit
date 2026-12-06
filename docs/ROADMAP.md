@@ -15,7 +15,7 @@ Follows `SYSTEM_DESIGN.md`, `DATABASE_DESIGN.md` and `API_SPEC.md`.
 
 - **Team [assumption]:** timeline depends on team size and availability. Keep the order below even if work is part-time.
 - **Stack:** Python/FastAPI, Postgres, and a Next.js/TypeScript dashboard are proposed. Hosting for the API and worker is not yet chosen.
-- **Frontend-first:** the mock dashboard is built and reviewed. Align its business-directory and tenant-selection interactions to the selected one-business account model before API integration. ZIMRA access and product discovery continue in parallel.
+- **Frontend-first:** the one-business-per-account dashboard is built and reviewed. Its live read integration, Google sign-in, BFF boundary, and alert actions are implemented; remaining demo-only write workflows wait on their backend contracts. ZIMRA access and product discovery continue in parallel.
 
 ## 3. Parallel discovery (starts immediately)
 
@@ -81,7 +81,7 @@ In rough order, to be reconsidered with customer feedback:
 
 | Risk | Effect | What to do |
 | --- | --- | --- |
-| ZIMRA is slow to issue test access or activation keys | Protocol and live integration gates are blocked; mock-data frontend work can continue | Ask early and follow up often. Build tests only for reproducible examples; do not claim ZIMRA verification |
+| ZIMRA is slow to issue test access or activation keys | Protocol and live integration gates are blocked; non-protocol dashboard and backend work can continue | Ask early and follow up often. Build tests only for reproducible examples; do not claim ZIMRA verification |
 | ZIMRA does not allow one registered platform model to serve devices across taxpayer accounts | Device onboarding or model registration may need a ZIMRA-approved per-taxpayer approach | Get the answer in writing before real onboarding; keep model-registration behavior configurable only after the rule is confirmed |
 | Signing or hash code is wrong | Receipts rejected, days stuck | Do not implement from ambiguous examples. Use corrected vectors, then test every rule on ZIMRA's test environment |
 | ZIMRA's test or live service is unstable | Flaky tests, delays | ZIMRA's own strategic plan lists FDMS glitches as a taxpayer problem. Add retries and keep a simulator for our own tests |

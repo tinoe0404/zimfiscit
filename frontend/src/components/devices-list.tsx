@@ -6,10 +6,19 @@ import { useMemo, useState } from "react";
 import { EmptyState, PageHeader, StatusBadge } from "@/components/ui";
 import { useDashboard } from "@/components/dashboard-provider";
 
-const statusOptions = ["All statuses", "Online", "Attention", "Offline"] as const;
+const statusOptions = [
+  "All statuses",
+  "Online",
+  "Attention",
+  "Offline",
+  "Pending",
+  "Active",
+  "Blocked",
+  "Error",
+] as const;
 
 export function DevicesList() {
-  const { data } = useDashboard();
+  const { data, mode } = useDashboard();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<(typeof statusOptions)[number]>("All statuses");
   const filtered = useMemo(
@@ -28,13 +37,17 @@ export function DevicesList() {
       <PageHeader
         eyebrow="FISCAL DEVICE FLEET"
         title="Devices"
-        description="Monitor connectivity, fiscal-day state, and certificate dates."
-        action={
+        description={
+          mode === "local-demo"
+            ? "Monitor connectivity, fiscal-day state, and certificate dates."
+            : "Review stored device registration state and the latest reported fields."
+        }
+        action={mode === "local-demo" ? (
           <Link className="button button-primary" href="/devices/new">
             <Plus size={17} />
             Add a device
           </Link>
-        }
+        ) : undefined}
       />
       <section className="panel directory-panel">
         <div className="list-toolbar list-toolbar-wrap">
@@ -69,13 +82,17 @@ export function DevicesList() {
         {filtered.length === 0 ? (
           <EmptyState
             action={
-              <Link className="button button-secondary" href="/devices/new">
-                Add a demo device
-              </Link>
+              mode === "local-demo" ? (
+                <Link className="button button-secondary" href="/devices/new">
+                  Add a demo device
+                </Link>
+              ) : undefined
             }
             description={
               data.devices.length === 0
+              ? mode === "local-demo"
                 ? "There are no demo devices in this scenario."
+                : "No devices are linked to this business."
                 : "No devices match those filters. Try changing the search or status."
             }
             title="No devices found"
@@ -89,8 +106,8 @@ export function DevicesList() {
                   <th>Branch</th>
                   <th>Device status</th>
                   <th>Fiscal day</th>
-                  <th>Today</th>
-                  <th>Last seen</th>
+                  <th>{mode === "local-demo" ? "Today" : "Fiscal-day receipts"}</th>
+                  <th>{mode === "local-demo" ? "Last seen" : "Last reported"}</th>
                   <th aria-label="Actions" />
                 </tr>
               </thead>
@@ -118,7 +135,11 @@ export function DevicesList() {
                     <td>
                       <StatusBadge status={device.fiscalDayStatus} />
                     </td>
-                    <td>{device.todayReceipts} receipts</td>
+                    <td>
+                      {device.todayReceipts === null
+                        ? "—"
+                        : `${device.todayReceipts} receipts`}
+                    </td>
                     <td className="muted-cell">{device.lastSeen}</td>
                     <td>
                       <Link
@@ -139,8 +160,9 @@ export function DevicesList() {
       <div className="inline-hint">
         <Activity size={16} />
         <span>
-          Device health and connection times are illustrative; this dashboard
-          does not contact FDMS.
+          {mode === "local-demo"
+            ? "Device health and connection times are illustrative; this dashboard does not contact FDMS."
+            : "Device status and ping timestamps are stored backend fields, not live connectivity checks."}
         </span>
       </div>
     </>

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from zimfiscit.api import router as api_router
+from zimfiscit.config import Settings
 from zimfiscit.observability import (
     ApiError,
     RequestContextMiddleware,
@@ -79,14 +86,66 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
 
 
-def create_app(*, log_level: str = "INFO") -> FastAPI:
+def create_app(
+    *,
+    log_level: str = "INFO",
+    settings: Settings | None = None,
+    session_factory: sessionmaker[Session] | None = None,
+    engine: Engine | None = None,
+) -> FastAPI:
     configure_logging(log_level)
-    app = FastAPI(title="Zimfiscit Fiscal Gateway")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if engine is not None:
+                engine.dispose()
+
+    app = FastAPI(title="Zimfiscit Fiscal Gateway", lifespan=lifespan)
+    app.state.settings = settings
+    app.state.session_factory = session_factory
     app.add_middleware(RequestContextMiddleware)
     register_exception_handlers(app)
+    app.include_router(api_router)
 
     @app.get("/health/live", include_in_schema=False)
     async def liveness() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/health/ready", include_in_schema=False)
+    async def readiness(request: Request) -> JSONResponse:
+        loaded_settings = getattr(request.app.state, "settings", None)
+        if not isinstance(loaded_settings, Settings):
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "reason": "configuration_not_loaded"},
+            )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "ready",
+                "environment": loaded_settings.environment.value,
+            },
+        )
+
     return app
+
+
+def create_app_from_env() -> FastAPI:
+    settings = Settings.from_env()
+    database_url = make_url(settings.database_url)
+    if database_url.drivername in {"postgresql", "postgresql+asyncpg"}:
+        database_url = database_url.set(drivername="postgresql+psycopg")
+    engine = create_engine(database_url)
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+    return create_app(
+        log_level=settings.log_level,
+        settings=settings,
+        session_factory=session_factory,
+        engine=engine,
+    )
+
+
+app = create_app()

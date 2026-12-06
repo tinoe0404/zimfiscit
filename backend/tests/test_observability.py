@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 from zimfiscit.app import create_app, register_exception_handlers
+from zimfiscit.config import Settings
 from zimfiscit.observability import (
     ApiError,
     JsonLogFormatter,
@@ -72,6 +73,30 @@ def test_invalid_request_id_is_replaced() -> None:
     assert (
         str(UUID(response.headers["X-Request-ID"])) == response.headers["X-Request-ID"]
     )
+
+
+def test_readiness_requires_loaded_configuration() -> None:
+    response = asyncio.run(_get(create_app(), "/health/ready"))
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "reason": "configuration_not_loaded",
+    }
+
+
+def test_readiness_reports_loaded_environment() -> None:
+    settings = Settings.from_env(
+        {
+            "APP_ENV": "test",
+            "DATABASE_URL": "sqlite:///:memory:",
+            "LOG_LEVEL": "INFO",
+        }
+    )
+    response = asyncio.run(_get(create_app(settings=settings), "/health/ready"))
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "environment": "test"}
 
 
 def test_api_error_returns_problem_details_and_request_id(

@@ -19,7 +19,7 @@ const steps = ["Branch", "Device details", "Review"];
 
 export default function NewDevicePage() {
   const router = useRouter();
-  const { data, addDevice } = useDashboard();
+  const { data, mode, addDevice } = useDashboard();
   const [step, setStep] = useState(0);
   const business = data.business;
   const [branch, setBranch] = useState("");
@@ -65,6 +65,25 @@ export default function NewDevicePage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (mode === "live") {
+    return (
+      <>
+        <PageHeader
+          eyebrow="DEVICE ONBOARDING"
+          title="Device registration is unavailable"
+          description="Live device lifecycle operations are not enabled in this integration."
+        />
+        <ScenarioNote>
+          This form is limited to local demo mode. Production onboarding requires
+          verified taxpayer, device, and certificate workflows.
+        </ScenarioNote>
+        <Link className="button button-secondary" href="/devices">
+          <ArrowLeft size={16} /> Back to devices
+        </Link>
+      </>
+    );
   }
 
   return (

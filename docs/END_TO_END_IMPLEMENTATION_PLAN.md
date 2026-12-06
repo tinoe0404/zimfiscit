@@ -1,7 +1,10 @@
 # End-to-End MVP Implementation Plan
 
-Status: working plan, updated 4 December 2026  
-Purpose: define the build order, engineering standards, and evidence required to ship the fiscalization MVP safely. The mock-data frontend is built and reviewed; the current stage aligns its workflows and backend contract to the selected business-account model.
+Status: working plan, updated 6 December 2026
+Purpose: define the build order, engineering standards, and evidence required to ship the fiscalization MVP safely. The mock-data frontend walkthrough and one-business-per-account workflow are approved; protocol-independent fiscal engine work is underway.
+
+For the concise, maintained snapshot of completed and remaining work, see
+[BUILD_STATUS.md](./BUILD_STATUS.md).
 
 ## 1. Product outcome
 
@@ -11,12 +14,12 @@ The MVP does **not** include a full POS/accounting/inventory product, staff role
 
 ## 2. Current baseline and hard blockers
 
-- The repository has a mock-data Next.js/TypeScript frontend and an early Python backend scaffold. It does not yet have a production API, database migration history, persistent worker store, ZIMRA client, or deployable application.
-- The current mock dashboard was built with a multi-business operator view. Align that view to the selected one-business-per-account model before replacing mocks with the API.
+- The repository has a Next.js/TypeScript dashboard and a Python backend foundation with SQLAlchemy models, Alembic migrations, and a durable receipt-queue store. It does not yet have a deployed service or verified ZIMRA signing/submission flow.
+- The mock dashboard now models one business per account, with multiple devices. Its walkthrough is approved. A typed server-side client now loads protected business, device, receipt, fiscal-day, and alert reads, with live alert acknowledge/resolve. The reduced demo onboarding and receipt forms remain illustrative and must be expanded before their live workflows are enabled.
 - Receipt signing and hash-chain code is **not verified**. The receipt hash examples in the supplied ZIMRA v7.2 PDF do not reproduce the printed outputs, the QR examples do not provide the device-signature inputs needed to derive QR data, and the fiscal-day counter sort rule conflicts with its worked example.
 - Do not transmit generated receipts or fiscal-day reports to FDMS until ZIMRA provides corrected, reproducible vectors and the implementation passes the ZIMRA test environment.
 - End-to-end testing also requires ZIMRA test access, an activated test device, and ZIMRA's registered `DeviceModelName` and `DeviceModelVersionNo`.
-- The dashboard identity provider, whether multiple human users per business are needed, production hosting, database host, and secrets manager remain decisions to confirm.
+- Google OAuth through Auth.js and the Next.js BFF are implemented. Production Google credentials and deployed secrets remain deployment configuration. MVP provisioning is operator-assisted with one Google account per business; whether more than one human user per business is needed, production hosting, database host, and the secrets manager remain decisions to confirm.
 
 The ZIMRA, hosting, and customer-discovery questions remain open while the mock-data frontend is built. They must not be hidden by mock screens or treated as resolved. Do not use a simulator or a unit test as a substitute for ZIMRA acceptance.
 
@@ -91,9 +94,9 @@ Build the whole MVP dashboard as a realistic, navigable product before implement
 
 **Work**
 
-1. Walk through the frontend with the user using realistic scenarios: first-time setup, healthy device/day, successful simulated receipt, Red/Grey receipt, failed close, stale data, and empty account.
-2. Align the multi-business mock view to one business per account: business profile, multiple devices, device onboarding without tenant selection, and invoice submission using a device owned by the account.
-3. Record approved terminology, navigation, required fields, status transitions, permissions assumptions, and error recovery in the directly related product/API documentation.
+1. **Accepted 4 December 2026:** The user reviewed and approved the mock frontend walkthrough. The scenario list remains an acceptance guide; this approval does not claim every scenario was individually exercised.
+2. **Completed 4 December 2026:** Align the mock view to one business per account: business profile, multiple devices, device onboarding without tenant selection, and invoice submission using a device owned by the account.
+3. **Completed 5 December 2026:** Record approved terminology, navigation, required fields, status transitions, permissions assumptions, and error recovery in `API_SPEC.md`. The MVP contract now resolves synchronous receipts, canonical health values, close failures, device verification/registration, and alert acknowledge/resolve transitions.
 4. Derive the API resources, request/response shapes, pagination, idempotency behavior, and error states from the approved screens. Resolve business scope from the authenticated account/key, never from a caller-selected business ID. Keep protocol-specific fields explicitly provisional until confirmed against ZIMRA.
 5. Separate must-have MVP workflows from deferred or illustrative screens. Remove unsupported assumptions rather than building backend behavior just to satisfy a mock.
 6. Agree on any remaining UI or workflow changes before backend endpoints and persistence are implemented.
@@ -169,6 +172,8 @@ If ZIMRA does not clarify the inconsistent examples, do not implement or claim v
 
 ### Phase 6 — Fiscal engine and receipt processing
 
+**Progress (5 December 2026):** Implemented protocol-independent Decimal validation, canonical request hashing, taxpayer/invoice idempotency, transactional per-device/day number reservation, a leased persistent worker store with bounded retry backoff and strict head-of-line blocking, normalized receipt line/tax/payment persistence, tax-configuration checks, provisional fiscal-day counter projection, and a business/device-scoped API-key lifecycle service that stores only key hashes. Protected business/device/receipt read routes and a queue-only receipt-create route enforce API-key scope. Receipt notes require an accepted original in the same business and enforce currency, date, tax-ID, and cumulative credit limits. The public receipt adapter currently requires tax summaries and never claims signing, FDMS submission, or printability. PostgreSQL integration tests run migrations in an isolated schema and cover concurrent receipt numbering/idempotency, ordered worker claims and lease recovery, and business/device API-key isolation for device and receipt reads. At that point, dashboard BFF/OAuth provisioning, verified tax calculation and signing, counter reconciliation after FDMS acceptance, and live FDMS behavior remained; the dashboard slice was completed on 6 December.
+
 **Work**
 
 1. Implement receipt input validation from the confirmed ZIMRA rules: field lengths/enums, tax/config matching, line and tax arithmetic, payment reconciliation, VAT/HS-code rules, buyer fields, credit/debit-note references, and receipt-date bounds.
@@ -221,6 +226,34 @@ If ZIMRA does not clarify the inconsistent examples, do not implement or claim v
 
 ### Phase 9 — Public backend API and frontend integration
 
+**Progress (5 December 2026):** Added API-key-protected reads for the business
+profile, device list/detail, and receipt list/detail. A queue-only receipt
+intake endpoint validates, numbers, and persists receipts with `status: queued`;
+it never claims FDMS acceptance or printability. Results are tenant-scoped from
+the key; a device-scoped key sees only its assigned device and receipts. Device
+reads expose stored configuration and timestamps, not live FDMS health. Receipt
+list reads support keyset pagination and documented filters; details include
+normalized children and FDMS acknowledgements without signing material.
+Read-only fiscal-day summary, history, and counter routes expose stored data,
+enforce the same key scope, and explicitly mark counter projections as
+provisional. Alert listing and acknowledge/resolve routes enforce business and
+device scope and implement the idempotent alert state transitions; alert
+generation is provided by an internal reconciler for stored blocked devices,
+failed fiscal-day closes, and accepted Red/Grey receipts. Periodic scheduling
+and outbound delivery remain separate operational work.
+
+**Progress (6 December 2026):** The approved dashboard now has a typed
+server-side client and a live/demo provider boundary. Live mode loads the
+business profile, devices, receipts, fiscal-day summaries, and alerts through
+Next.js BFF route handlers, and supports alert acknowledge/resolve. Signed-in
+identity is Google OAuth through Auth.js; the BFF mints a 60-second service JWT
+that FastAPI verifies before resolving the Google subject to a business. Account
+linking is operator-assisted through a CLI, with unique constraints enforcing
+one Google account per business. Live mode does not fall back to mock data, and
+receipt creation, device onboarding, fiscal-day actions, and settings remain
+local-demo-only. See `DASHBOARD_AUTH.md`. Production deployment, key rotation,
+and the remaining management/action APIs are still pending.
+
 **Work**
 
 1. Implement versioned FastAPI routes for business profile, business-scoped API-key management, devices, receipt create/read/list, fiscal-day status/actions, health, and alerts.
@@ -229,7 +262,7 @@ If ZIMRA does not clarify the inconsistent examples, do not implement or claim v
 4. Return stable RFC 7807-style errors with safe details and ZIMRA rule codes where appropriate. Avoid leaking whether another business's resource ID exists.
 5. Define receipt response semantics (synchronous vs `202` accepted for processing) based on measured FDMS latency and safe print behavior; do not promise a signed/printable receipt before the required signing behavior is verified.
 6. Add pagination, request-size limits, timeouts, idempotency documentation, OpenAPI examples, and backward-compatibility policy.
-7. Replace the frontend mock-service adapter with a typed API client. Preserve the approved user experience while mapping real API loading, empty, permission, validation, and server-error states explicitly.
+7. Continue replacing demo-only workflows with the typed API client as their backend contracts are implemented. Preserve the approved user experience while mapping real API loading, empty, permission, validation, and server-error states explicitly.
 
 **Exit gate**
 
@@ -253,9 +286,17 @@ If ZIMRA does not clarify the inconsistent examples, do not implement or claim v
 
 ### Phase 11 — Operational alerts and support workflows
 
+**Progress:** Added an internal, per-device serialized reconciler for blocked
+devices, `CloseFailed` fiscal days, and accepted Red/Grey receipts. Repeated
+conditions update one open or acknowledged alert; cleared conditions are not
+auto-resolved, and a still-active condition after manual resolution creates a
+new alert. A standalone process now scans devices at a configurable interval
+and handles graceful shutdown. Email/webhook delivery and an alert audit trail
+are not wired yet.
+
 **Work**
 
-1. Implement backend alert generation and email delivery with deduplication, acknowledgement/resolution lifecycle, delivery retries, and auditability; the dashboard views and interactions are already built against mocks.
+1. Implement email delivery with bounded retries and auditability; the dashboard views and interactions are already built against mocks.
 2. If webhooks are included in MVP, sign each payload, use event IDs, support replay-safe consumers, and retry with bounded backoff.
 3. Verify that real data uses the same approved UI states and that stale, permission-denied, and error conditions remain visible.
 
@@ -361,7 +402,7 @@ Track an owner, decision date, evidence, and impact for each:
 3. Hosting region/provider, Postgres provider, secret manager/KMS, and email sender.
 4. Whether to reuse a ZIMRA library after code/spec comparison and licence review.
 5. Receipt API synchronous/asynchronous semantics and safe print behavior.
-6. API-key scopes, dashboard identity provider, webhook inclusion, and retention period.
+6. API-key scopes, webhook inclusion, and retention period.
 7. First design partners, integration expectations, support owner, and pilot pricing.
 
 Revisit decisions when new ZIMRA responses, test-environment behavior, legal advice, or customer evidence changes the assumptions.

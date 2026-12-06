@@ -1,6 +1,6 @@
 # System Design: Fiscal Gateway MVP
 
-Status: draft v0.2, 4 December 2026
+Status: draft v0.3, 6 December 2026
 Scope: a business-facing fiscalization platform with a dashboard and business-scoped POS/ERP API integrations.
 
 ## 1. What is verified and what is assumed
@@ -9,7 +9,7 @@ Scope: a business-facing fiscalization platform with a dashboard and business-sc
 - **Read and visually checked against the PDF:** spec sections 11 to 13 cover QR construction, CSR/certificate examples and receipt/fiscal-day signing rules. Their worked examples contain unresolved inconsistencies; no signing or hash implementation is verified.
 - **Assumed:** the stack, hosting, queue behaviour, alert channels and all timings below. Marked **[assumption]**.
 - **Product decision:** one business per account, with multiple fiscal devices. POS/ERP integrations act for that business using credentials scoped to it.
-- **Selected:** Google OAuth through Auth.js (NextAuth) for dashboard sign-in, with a Next.js BFF between the browser and FastAPI. Business-account provisioning and whether multiple human users per business are needed remain undecided. The MVP documents the business account holder only; staff roles are not included.
+- **Selected and implemented:** Google OAuth through Auth.js (NextAuth) for dashboard sign-in, with a Next.js BFF between the browser and FastAPI. The BFF mints a short-lived service JWT whose subject is resolved to a business server-side. MVP account provisioning is operator-assisted: one Google account maps to one business. Multiple human users per business and staff roles remain out of scope. See `DASHBOARD_AUTH.md`.
 
 ## 2. MVP goals and non-goals
 
@@ -77,7 +77,8 @@ Business account (one taxpayer) → Device (one registered fiscal device, one ce
 
 - A business is the tenant boundary. A business account can own multiple devices.
 - A dashboard session or API key resolves to one business on the server. Callers cannot select a different business by supplying a `business_id`.
-- The dashboard browser reaches FastAPI only through the BFF. Protected business routes remain unavailable until the BFF-to-API trust mechanism and Google-subject-to-business mapping are implemented.
+- The dashboard browser reaches FastAPI only through the BFF. The BFF-to-API trust mechanism and Google-subject-to-business mapping are implemented. The browser never holds a business API key or the BFF signing secret.
+- Live dashboard access is read-only except alert acknowledge/resolve. Other write workflows stay local-demo-only until their production forms and APIs are implemented.
 - A POS/ERP provider is an integration client, not a tenant. Its credential is issued for the business that authorized it.
 - Every ZIMRA call is made for one `deviceID` with that device's certificate.
 - Counters, the hash chain and fiscal days are all per device.

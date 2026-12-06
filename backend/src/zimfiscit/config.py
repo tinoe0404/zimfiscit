@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from math import isfinite
 from urllib.parse import urlsplit
 
 
@@ -23,6 +24,13 @@ class Settings:
     environment: AppEnvironment
     database_url: str = field(repr=False)
     log_level: str
+    alert_reconciliation_interval_seconds: float = 60.0
+    dashboard_bff_secret: str | None = field(default=None, repr=False)
+    fdms_enabled: bool = False
+    fdms_base_url: str | None = None
+    fdms_timeout_seconds: float = 30.0
+    fdms_client_cert: str | None = field(default=None, repr=False)
+    fdms_client_key: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -68,8 +76,73 @@ class Settings:
                 "LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL"
             )
 
+        try:
+            alert_reconciliation_interval_seconds = float(
+                values.get("ALERT_RECONCILIATION_INTERVAL_SECONDS", "60").strip()
+            )
+        except ValueError as error:
+            raise ConfigurationError(
+                "ALERT_RECONCILIATION_INTERVAL_SECONDS must be a positive number"
+            ) from error
+        if (
+            not isfinite(alert_reconciliation_interval_seconds)
+            or alert_reconciliation_interval_seconds <= 0
+        ):
+            raise ConfigurationError(
+                "ALERT_RECONCILIATION_INTERVAL_SECONDS must be a positive number"
+            )
+
+        dashboard_bff_secret = values.get("DASHBOARD_BFF_SECRET", "").strip() or None
+        if (
+            dashboard_bff_secret is not None
+            and len(dashboard_bff_secret.encode("utf-8")) < 32
+        ):
+            raise ConfigurationError(
+                "DASHBOARD_BFF_SECRET must contain at least 32 bytes"
+            )
+
+        fdms_enabled_value = values.get("FDMS_ENABLED", "false").strip().lower()
+        if fdms_enabled_value not in {"true", "false"}:
+            raise ConfigurationError("FDMS_ENABLED must be true or false")
+        fdms_enabled = fdms_enabled_value == "true"
+
+        fdms_base_url = values.get("FDMS_BASE_URL", "").strip() or None
+        if fdms_base_url is not None:
+            parsed_fdms_url = urlsplit(fdms_base_url)
+            if parsed_fdms_url.scheme != "https" or not parsed_fdms_url.hostname:
+                raise ConfigurationError("FDMS_BASE_URL must be an HTTPS URL")
+
+        try:
+            fdms_timeout_seconds = float(
+                values.get("FDMS_TIMEOUT_SECONDS", "30").strip()
+            )
+        except ValueError as error:
+            raise ConfigurationError(
+                "FDMS_TIMEOUT_SECONDS must be a positive number"
+            ) from error
+        if fdms_timeout_seconds <= 0:
+            raise ConfigurationError("FDMS_TIMEOUT_SECONDS must be a positive number")
+
+        fdms_client_cert = values.get("FDMS_CLIENT_CERT", "").strip() or None
+        fdms_client_key = values.get("FDMS_CLIENT_KEY", "").strip() or None
+        if fdms_enabled and fdms_base_url is None:
+            raise ConfigurationError("FDMS_BASE_URL is required when FDMS_ENABLED=true")
+        if bool(fdms_client_cert) != bool(fdms_client_key):
+            raise ConfigurationError(
+                "FDMS_CLIENT_CERT and FDMS_CLIENT_KEY must be provided together"
+            )
+
         return cls(
             environment=environment,
             database_url=database_url,
             log_level=log_level,
+            alert_reconciliation_interval_seconds=(
+                alert_reconciliation_interval_seconds
+            ),
+            dashboard_bff_secret=dashboard_bff_secret,
+            fdms_enabled=fdms_enabled,
+            fdms_base_url=fdms_base_url,
+            fdms_timeout_seconds=fdms_timeout_seconds,
+            fdms_client_cert=fdms_client_cert,
+            fdms_client_key=fdms_client_key,
         )

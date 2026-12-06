@@ -82,7 +82,7 @@ function AppShellContent({
   userName: string;
 }) {
   const pathname = usePathname();
-  const { data, setScenario } = useDashboard();
+  const { data, mode, loading, loadError, reload, setScenario } = useDashboard();
   const [mobileOpen, setMobileOpen] = useState(false);
   const activePageTitle =
     pageTitles[pathname] ??
@@ -125,7 +125,9 @@ function AppShellContent({
         <div className="business-account-summary">
           <div className="workspace-avatar">Z</div>
           <div className="workspace-copy">
-            <strong>{data.business.name}</strong>
+            <strong>
+              {loading ? "Loading business…" : data.business.name || "Business account"}
+            </strong>
             <span>Business account</span>
           </div>
         </div>
@@ -165,8 +167,10 @@ function AppShellContent({
         <div className="sidebar-bottom">
           <div className="sidebar-status">
             <span className="status-dot status-dot-green" />
-            <span>Demo environment</span>
-            <span className="sidebar-status-label">LOCAL</span>
+            <span>{mode === "local-demo" ? "Demo environment" : "Protected API"}</span>
+            <span className="sidebar-status-label">
+              {mode === "local-demo" ? "LOCAL" : "READ"}
+            </span>
           </div>
           <div className="profile-card">
             <div aria-hidden="true" className="profile-avatar">
@@ -208,22 +212,31 @@ function AppShellContent({
             <strong>{activePageTitle}</strong>
           </div>
           <div className="topbar-actions">
-            <label className="scenario-picker">
-              <span className="sr-only">Demo scenario</span>
-              <select
-                aria-label="Demo scenario"
-                onChange={(event) =>
-                  setScenario(event.target.value as DemoScenario)
-                }
-                value={data.scenario}
-              >
-                <option value="standard">Standard demo</option>
-                <option value="empty">Empty account</option>
-                <option value="service-issue">Service issue</option>
-              </select>
-              <ChevronDown aria-hidden="true" size={14} />
-            </label>
-            <div className="topbar-date">Fri, 4 Dec 2026</div>
+            {mode === "local-demo" && (
+              <label className="scenario-picker">
+                <span className="sr-only">Demo scenario</span>
+                <select
+                  aria-label="Demo scenario"
+                  onChange={(event) =>
+                    setScenario(event.target.value as DemoScenario)
+                  }
+                  value={data.scenario}
+                >
+                  <option value="standard">Standard demo</option>
+                  <option value="empty">Empty account</option>
+                  <option value="service-issue">Service issue</option>
+                </select>
+                <ChevronDown aria-hidden="true" size={14} />
+              </label>
+            )}
+            <div className="topbar-date">
+              {new Intl.DateTimeFormat("en-GB", {
+                weekday: "short",
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+              }).format(new Date())}
+            </div>
             <Link aria-label="Notifications" className="notification-button" href="/alerts">
               <AlertTriangle size={18} />
               {openAlerts > 0 && <span className="notification-dot" />}
@@ -231,21 +244,39 @@ function AppShellContent({
           </div>
         </header>
 
-        <div className="demo-banner">
+        <div className={`demo-banner ${mode === "live" ? "live-data-banner" : ""}`}>
           <span className="demo-banner-icon">
             <ShieldCheck size={16} />
           </span>
           <div>
-            <strong>DEMO MODE</strong>
+            <strong>{mode === "local-demo" ? "DEMO MODE" : "LIVE API · READ ONLY"}</strong>
             <span>
-              All records and actions are simulated. Nothing is sent to ZIMRA.
+              {mode === "local-demo"
+                ? "All records and actions are simulated. Nothing is sent to ZIMRA."
+                : "Protected business data is loaded. Signing, FDMS submission, and unsupported actions are disabled."}
             </span>
           </div>
-          <span className="demo-banner-pill">MOCK DATA</span>
+          <span className="demo-banner-pill">
+            {mode === "local-demo" ? "MOCK DATA" : "API DATA"}
+          </span>
         </div>
 
         <main className="page-main">
-          {children}
+          {loading ? (
+            <div aria-live="polite" className="dashboard-load-state">
+              Loading protected business data…
+            </div>
+          ) : loadError ? (
+            <section aria-labelledby="dashboard-load-error" className="dashboard-load-state dashboard-load-error" role="alert">
+              <h1 id="dashboard-load-error">Business data is unavailable</h1>
+              <p>{loadError}</p>
+              <button className="button button-primary" onClick={() => void reload()} type="button">
+                Retry connection
+              </button>
+            </section>
+          ) : (
+            children
+          )}
         </main>
       </div>
     </div>

@@ -6,7 +6,7 @@ import { EmptyState, PageHeader, StatusBadge } from "@/components/ui";
 import { useDashboard } from "@/components/dashboard-provider";
 
 export default function BusinessesPage() {
-  const { data } = useDashboard();
+  const { data, mode } = useDashboard();
   const business = data.business;
 
   return (
@@ -14,13 +14,17 @@ export default function BusinessesPage() {
       <PageHeader
         eyebrow="BUSINESS ACCOUNT"
         title="Business profile"
-        description="Taxpayer details and fiscal devices for this account."
-        action={
+        description={
+          mode === "local-demo"
+            ? "Taxpayer details and fiscal devices for this account."
+            : "Business details associated with the signed-in Google account."
+        }
+        action={mode === "local-demo" ? (
           <Link className="button button-primary" href="/devices/new">
             <Plus size={17} />
             Add a device
           </Link>
-        }
+        ) : undefined}
       />
       {business ? (
         <section className="panel">
@@ -43,7 +47,7 @@ export default function BusinessesPage() {
             </div>
             <div>
               <dt>VAT number</dt>
-              <dd className="mono-cell">{business.vatNumber}</dd>
+              <dd className="mono-cell">{business.vatNumber ?? "Not provided"}</dd>
             </div>
             <div>
               <dt>Branches with devices</dt>
@@ -65,8 +69,9 @@ export default function BusinessesPage() {
       <div className="inline-hint">
         <Building2 size={16} />
         <span>
-          Business details are demo records. Taxpayer information has not been
-          verified with ZIMRA.
+          {mode === "local-demo"
+            ? "Business details are demo records. Taxpayer information has not been verified with ZIMRA."
+            : "The business profile is linked to this account; these fields have not been independently verified with ZIMRA."}
         </span>
       </div>
     </>

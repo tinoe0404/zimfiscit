@@ -5,8 +5,14 @@ Fiscal gateway MVP monorepo.
 ## Repository layout
 
 - [`backend/`](backend/): Python backend package and tests.
-- [`frontend/`](frontend/): planned Next.js/TypeScript dashboard; the first implementation milestone uses mock data.
-- [`docs/`](docs/): product, API, database, and ZIMRA protocol documentation.
+- [`frontend/`](frontend/): Next.js/TypeScript dashboard with Google sign-in,
+  live read-only API integration, and an explicitly labeled local demo mode.
+- [`docs/`](docs/): product, API, database, authentication, and ZIMRA protocol
+  documentation.
+
+See the [build status tracker](docs/BUILD_STATUS.md) for what is built and what
+remains, and [dashboard authentication](docs/DASHBOARD_AUTH.md) for the
+sign-in/BFF boundary and account provisioning.
 
 ## Backend tests
 

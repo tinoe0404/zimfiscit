@@ -1,6 +1,29 @@
-export type DeviceStatus = "Online" | "Attention" | "Offline";
-export type FiscalDayStatus = "Open" | "Closed" | "Closing";
-export type ReceiptStatus = "Accepted" | "Yellow" | "Red" | "Grey" | "Simulated";
+export type DeviceStatus =
+  | "Online"
+  | "Attention"
+  | "Offline"
+  | "Pending"
+  | "Active"
+  | "Blocked"
+  | "Error";
+export type FiscalDayStatus =
+  | "Open"
+  | "Closed"
+  | "Closing"
+  | "Failed"
+  | "Not opened";
+export type ReceiptStatus =
+  | "Accepted"
+  | "Yellow"
+  | "Red"
+  | "Grey"
+  | "Simulated"
+  | "Stored"
+  | "Green"
+  | "Queued"
+  | "Signed"
+  | "Submitting"
+  | "Failed";
 export type AlertSeverity = "Critical" | "Warning" | "Info";
 export type AlertStatus = "Open" | "Acknowledged" | "Resolved";
 export type DemoScenario = "standard" | "empty" | "service-issue";
@@ -9,9 +32,9 @@ export interface Business {
   id: string;
   name: string;
   tin: string;
-  vatNumber: string;
+  vatNumber: string | null;
   branchCount: number;
-  status: "Active" | "Pending";
+  status: "Active" | "Pending" | "Linked";
 }
 
 export interface FiscalDevice {
@@ -27,7 +50,7 @@ export interface FiscalDevice {
   fiscalDayStatus: FiscalDayStatus;
   lastSeen: string;
   certificateExpires: string;
-  todayReceipts: number;
+  todayReceipts: number | null;
 }
 
 export interface Receipt {
@@ -37,11 +60,82 @@ export interface Receipt {
   deviceName: string;
   issuedAt: string;
   amount: number;
-  currency: "USD" | "ZWG";
+  currency: string;
   status: ReceiptStatus;
   validationMessage?: string;
-  verificationCode?: string;
+  verificationCode?: string | null;
   simulated?: boolean;
+}
+
+export interface ReceiptLine {
+  lineNumber: number;
+  type: string;
+  hsCode: string | null;
+  name: string;
+  price: number | null;
+  quantity: number;
+  total: number;
+  taxCode: string | null;
+  taxPercent: number | null;
+  taxId: number;
+}
+
+export interface ReceiptTax {
+  taxId: number;
+  taxCode: string | null;
+  taxPercent: number | null;
+  taxAmount: number;
+  salesAmountWithTax: number;
+}
+
+export interface ReceiptPayment {
+  method: string;
+  amount: number;
+}
+
+export interface ReceiptFdms {
+  receiptId: number | null;
+  serverDate: string | null;
+  validationColor: string | null;
+  validationErrors: Record<string, unknown>[] | null;
+}
+
+export interface ReceiptDetail extends Receipt {
+  type: string;
+  fiscalDayNumber: number;
+  receiptCounter: number;
+  receiptGlobalNumber: number;
+  createdAt: string;
+  lines: ReceiptLine[];
+  taxes: ReceiptTax[];
+  payments: ReceiptPayment[];
+  notes: string | null;
+  buyer: Record<string, unknown> | null;
+  creditDebitRef: Record<string, unknown> | null;
+  verificationCode: string | null;
+  qrData: string | null;
+  fdms: ReceiptFdms | null;
+}
+
+export interface DeviceDetail extends FiscalDevice {
+  environment: string;
+  branchAddress: Record<string, unknown> | null;
+  branchContacts: Record<string, unknown> | null;
+  operatingMode: string | null;
+  dayMaxHours: number | null;
+  dayEndNotifyHours: number | null;
+  configSyncedAt: string | null;
+}
+
+export interface DeviceDetailData {
+  device: DeviceDetail;
+  recentReceipts: Receipt[];
+}
+
+export interface DashboardPageCursors {
+  receipts: string | null;
+  fiscalDays: string | null;
+  alerts: string | null;
 }
 
 export interface FiscalDay {
@@ -51,10 +145,10 @@ export interface FiscalDay {
   businessName: string;
   dayNumber: number;
   status: FiscalDayStatus;
-  openedAt: string;
+  openedAt: string | null;
   receiptCount: number;
-  totalAmount: number;
-  currency: "USD" | "ZWG";
+  totalAmount: number | null;
+  currency: string;
 }
 
 export interface Alert {
@@ -75,6 +169,7 @@ export interface DashboardData {
   receipts: Receipt[];
   fiscalDays: FiscalDay[];
   alerts: Alert[];
+  nextCursors?: DashboardPageCursors;
 }
 
 export interface SimulatedReceiptInput {
@@ -88,4 +183,19 @@ export interface NewDeviceInput {
   name: string;
   branch: string;
   serialNumber: string;
+}
+
+export interface ApiKeySummary {
+  id: string;
+  name: string;
+  scope: "business" | "device";
+  deviceId: string | null;
+  keyPrefix: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface ApiKeyCreated extends ApiKeySummary {
+  token: string;
 }

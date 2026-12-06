@@ -49,7 +49,8 @@ export function StatusBadge({
     | AlertSeverity
     | AlertStatus
     | "Active"
-    | "Pending";
+    | "Pending"
+    | "Linked";
 }) {
   const normalized = status.toLowerCase().replaceAll(" ", "-");
   return (

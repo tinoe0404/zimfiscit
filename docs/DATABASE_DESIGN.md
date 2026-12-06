@@ -1,6 +1,6 @@
 # Database Design: Fiscal Gateway MVP
 
-Status: draft v0.2, 4 December 2026
+Status: draft v0.3, 6 December 2026
 Follows `SYSTEM_DESIGN.md`. Database: Postgres (Neon). Migrations: Alembic. Access: SQLAlchemy.
 
 ## 1. What is verified and what is assumed
@@ -44,8 +44,17 @@ append-only: audit_log, zimra_calls
 | device_id | uuid FK null | set when scope = device |
 | last_used_at, revoked_at | timestamptz | |
 
-### users
-Human identity is authenticated with Google OAuth through Auth.js (NextAuth). Persist the Google subject (`sub`) to business mapping server-side before exposing protected business data routes; the Next.js BFF must resolve this mapping and never trust a caller-supplied business ID. Account provisioning is still to be designed. The MVP documents the business account holder only; staff users and role design are not included.
+### accounts
+Human identity is authenticated with Google OAuth through Auth.js (NextAuth). This table persists the Google subject (`sub`) to business mapping server-side. The Next.js BFF mints a short-lived service JWT and FastAPI resolves its subject here; neither service trusts a caller-supplied business ID.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | uuid PK | |
+| google_subject | text | Google `sub`, 1 to 255 characters |
+| business_id | uuid FK | `ON DELETE RESTRICT` |
+| created_at | timestamptz | |
+
+Unique: `google_subject` and `business_id`, enforcing one Google account per business and one business per Google account in the MVP. Provisioning is operator-assisted through the `zimfiscit-link-account` command; there is no public sign-up. Multiple human users or staff roles per business are not modeled yet. See `DASHBOARD_AUTH.md`.
 
 ### businesses
 The taxpayer and tenant behind one or more devices. A business account holder owns this record; POS/ERP providers are integration clients, not tenants.
@@ -164,7 +173,10 @@ One row per counter that is not zero.
 | money_type | text null | Cash, Card, MobileWallet, Coupon, Credit, BankTransfer, Other |
 | value | numeric(19,2) | signed |
 
-Unique on all key columns together (treat nulls as equal). Updated in the **same transaction** that signs a receipt, so counters can never drift from receipts.
+Unique on all key columns together (treat nulls as equal). The current receipt
+service projects counter deltas in the same transaction that reserves a receipt
+number; because signing and FDMS submission are not enabled, these are
+provisional local counters and are not yet reconciled with FDMS.
 
 ## 7. Receipts
 
@@ -175,12 +187,15 @@ Unique on all key columns together (treat nulls as equal). Updated in the **same
 | device_id | uuid FK | |
 | business_id | uuid FK | for the invoice number rule |
 | fiscal_day_id | uuid FK | |
+| original_receipt_id | uuid FK null | accepted original for a credit/debit note |
 | receipt_type | text | FiscalInvoice, CreditNote, DebitNote |
 | currency | char(3) | |
 | receipt_counter | integer | per day, from 1 |
 | receipt_global_no | integer | per device, ascending |
 | invoice_no | text | up to 50 chars; invoice number supplied by the business or its POS/ERP integration |
 | request_hash | bytea | hash of the canonical invoice request, to detect a reused invoice number with different content |
+| request_payload | jsonb | canonical input snapshot used for idempotent replay |
+| signed_payload | jsonb null | immutable FDMS payload reused on a retry; never recomputed |
 | receipt_date_local | timestamp | |
 | lines_tax_inclusive | boolean | |
 | receipt_total | numeric(21,2) | |
@@ -196,6 +211,8 @@ Unique on all key columns together (treat nulls as equal). Updated in the **same
 | status | text | queued, signed, submitting, accepted, failed |
 | submit_attempts | integer | |
 | next_attempt_at | timestamptz null | |
+| claim_token | uuid null | current worker lease identity |
+| lease_until | timestamptz null | expired leases can be reclaimed after worker crash |
 | last_error | jsonb null | HTTP status, ZIMRA error code, message |
 | fdms_receipt_id | bigint null | |
 | fdms_server_date | timestamptz null | |
@@ -208,10 +225,16 @@ Constraints and indexes
 - Unique `(device_id, receipt_global_no)`.
 - Unique `(device_id, fiscal_day_id, receipt_counter)`.
 - Unique `(business_id, invoice_no)`. This is the **idempotency key**: ZIMRA requires invoice numbers to be unique per taxpayer (RCPT013). A repeat request with the same `request_hash` returns the stored result; a different hash returns a conflict.
+- Indexed `original_receipt_id` supports cumulative credit-note limits.
 - Index for the worker: `(device_id, receipt_global_no)` where `status in ('signed','submitting')`.
 - Index for the dashboard: `(device_id, validation_color)` where color is Red or Grey **[assumption]**.
 
 Status flow: queued → signed → submitting → accepted. A permanent rejection moves to failed. Receipts are **never deleted or edited** after signing. Corrections are new credit or debit notes.
+
+The worker claims only the earliest non-accepted receipt for a device. A failed
+receipt blocks later numbers until operator reconciliation. Transient retries
+reuse `signed_payload`, `receipt_hash`, and `device_signature`; exception text
+is not persisted in the receipt error record.
 
 ### receipt_lines
 `receipt_id, line_no, line_type (Sale, Discount), hs_code (text, up to 8), name (up to 200), price numeric(25,6) null, quantity numeric(25,6), line_total numeric(21,2), tax_code, tax_percent numeric(5,2) null, tax_id integer`.
@@ -221,6 +244,12 @@ Status flow: queued → signed → submitting → accepted. A permanent rejectio
 
 ### receipt_payments
 `receipt_id, money_type, payment_amount numeric(21,2)`. Cash payments store the amount without change given.
+
+The current receipt service persists normalized receipt lines, taxes, and
+payments alongside the canonical request. Credit/debit references are resolved
+to an accepted receipt in the same business, and the original receipt UUID is
+stored for reconciliation. This local validation does not replace ZIMRA test
+environment verification.
 
 ## 8. Ordering and concurrency
 
@@ -239,9 +268,11 @@ If the queue library keeps its own tables, those are separate; our `receipts.sta
 ## 9. Alerts and notifications
 
 ### alerts
-`id, device_id, type, severity, status (open, resolved), opened_at, resolved_at, details jsonb, last_notified_at`.
+`id, device_id, type, severity, status (open, acknowledged, resolved), opened_at, acknowledged_at, resolved_at, details jsonb, last_notified_at`.
 Types: certificate_expiring, certificate_expired, day_not_opened, day_too_long, close_failed, queue_behind, receipt_red, receipt_grey, ping_failed, device_blocked.
-Partial unique index: one **open** alert per `(device_id, type)`, so a repeating condition updates one alert and does not flood.
+Partial unique index: one **open** alert per `(device_id, type)`. The backend reconciliation service serializes per device, updates an existing open or acknowledged alert for a repeating condition, and creates a new open alert if the previous one was resolved while the condition remains active.
+
+The initial stored-condition rules are `blocked` device → Critical `device_blocked`, `CloseFailed` fiscal day → Critical `close_failed`, accepted Red receipt → Critical `receipt_red`, and accepted Grey receipt → Warning `receipt_grey`. Receipt alerts store counts, not receipt payloads. Reconciliation does not auto-resolve alerts when a condition clears; resolution remains an operator action. A standalone process runs reconciliation at the configured interval. Ping, queue-age, certificate-expiry, day-duration thresholds, and notifications are not implemented.
 
 ### alert_contacts
 `id, business_id, channel (email), address, active`.
@@ -274,11 +305,10 @@ Every signing, key creation, key access, certificate renewal, device status chan
 ## 13. Open decisions
 
 1. Confirm QR and signature examples against ZIMRA's test service and real returned data.
-2. Business account provisioning and any future multi-user business membership model.
+2. Whether more than one human user or staff role per business is required.
 3. Which queue library, and whether it needs the direct connection.
 4. Retention period for receipts and logs.
 5. Whether to use row-level security from the start.
-6. Whether dashboard identity mapping lives here or only in the auth provider.
 
 ## 14. Next documents
 

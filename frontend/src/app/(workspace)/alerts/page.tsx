@@ -27,14 +27,32 @@ function getAlertDestination(title: string) {
 }
 
 export default function AlertsPage() {
-  const { data, updateAlert } = useDashboard();
+  const { data, mode, updateAlert, hasMoreAlerts, loadMoreAlerts } =
+    useDashboard();
   const [filter, setFilter] = useState<AlertStatus | "All">("All");
   const [busyAlert, setBusyAlert] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const visibleAlerts = data.alerts.filter(
     (alert) => filter === "All" || alert.status === filter,
   );
   const openCount = data.alerts.filter((alert) => alert.status === "Open").length;
+
+  async function loadMore() {
+    setLoadingMore(true);
+    setError("");
+    try {
+      await loadMoreAlerts();
+    } catch (actionError) {
+      setError(
+        actionError instanceof Error
+          ? actionError.message
+          : "More alerts could not be loaded.",
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   async function changeStatus(alertId: string, status: AlertStatus) {
     setBusyAlert(alertId);
@@ -57,7 +75,11 @@ export default function AlertsPage() {
       <PageHeader
         eyebrow="OPERATIONS INBOX"
         title="Alerts"
-        description="Understand what needs attention and what to do next."
+        description={
+          mode === "local-demo"
+            ? "Understand what needs attention and what to do next."
+            : "Review generated alerts and acknowledge or resolve them."
+        }
         action={
           <div className="alert-count-card">
             <BellRing size={17} />
@@ -89,8 +111,10 @@ export default function AlertsPage() {
           <EmptyState
             description={
               filter === "All"
-                ? "There are no alerts in this scenario."
-                : `There are no ${filter.toLowerCase()} demo alerts right now.`
+                ? mode === "local-demo"
+                  ? "There are no alerts in this scenario."
+                  : "There are no stored alerts for this business."
+                : `There are no ${filter.toLowerCase()} alerts right now.`
             }
             title="Nothing to review"
           />
@@ -147,8 +171,22 @@ export default function AlertsPage() {
           </div>
         )}
       </section>
+      {mode === "live" && hasMoreAlerts && (
+        <div className="load-more-row">
+          <button
+            className="button button-secondary"
+            disabled={loadingMore}
+            onClick={() => void loadMore()}
+            type="button"
+          >
+            {loadingMore ? "Loading more…" : "Load more alerts"}
+          </button>
+        </div>
+      )}
       <ScenarioNote>
-        Alert states and recommended actions are mock workflow examples, not live monitoring.
+        {mode === "local-demo"
+          ? "Alert states and recommended actions are mock workflow examples, not live monitoring."
+          : "Alerts are generated from stored backend conditions. Device connectivity and ZIMRA status are not monitored here."}
       </ScenarioNote>
     </>
   );

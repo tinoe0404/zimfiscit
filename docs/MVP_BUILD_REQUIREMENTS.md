@@ -29,7 +29,7 @@ The receipt hash examples' published concatenated strings do not produce their p
 
 ## 3. Inputs needed before implementation
 
-The mock-data frontend is already built. Backend feature work can begin after the account-scoped workflow and API contract are aligned; end-to-end FDMS testing still requires:
+The dashboard with live read integration and local demo mode is already built. End-to-end FDMS testing still requires:
 
 1. ZIMRA test-environment account and test-device access.
 2. One test device ID, serial number and activation key; provide these through a secure secrets channel, not source control.
@@ -46,7 +46,7 @@ The mock-data frontend is already built. Backend feature work can begin after th
 
 These are implementation defaults for the first build; change them only if ZIMRA or infrastructure testing requires it:
 
-- Google OAuth through Auth.js (NextAuth) for dashboard sign-in; browser-to-API requests use a session-checking Next.js BFF. OAuth credentials and `AUTH_SECRET` are environment-only.
+- Google OAuth through Auth.js (NextAuth) for dashboard sign-in; browser-to-API requests use a session-checking Next.js BFF that mints a short-lived service JWT. OAuth credentials, `AUTH_SECRET`, and the shared `DASHBOARD_BFF_SECRET` are environment-only. Account linking is operator-assisted with one Google account per business in the MVP.
 - Python/FastAPI plus SQLAlchemy/Alembic.
 - Postgres/Neon with the worker using the direct database connection.
 - ECDSA P-256 for new device keys.
@@ -69,6 +69,6 @@ Build and verify this slice after the business-account API contract is frozen:
 
 ## 6. External blockers
 
-The repository has an initial Python core scaffold for schema, validation, fiscal-day transitions, a worker interface and a local FDMS simulator, plus the mock-data frontend. It does not yet include a ZIMRA client, durable worker-store adapter, API service or cryptographic signer. ZIMRA test access is the most important end-to-end blocker; the hash/QR example inconsistencies are the protocol implementation blocker.
+The repository has a Python core for schema, validation, fiscal-day transitions, a durable receipt queue, scoped read APIs, and a local FDMS simulator, plus a Next.js dashboard with authenticated live reads and a labeled local demo. It does not yet include verified ZIMRA signing/submission, device lifecycle operations, or a production deployment. ZIMRA test access is the most important end-to-end blocker; the hash/QR example inconsistencies are the protocol implementation blocker.
 
 No signing implementation has been verified against ZIMRA. Any implementation remains **unverified** until it passes the ZIMRA test environment with a registered test device.

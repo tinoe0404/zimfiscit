@@ -14,13 +14,35 @@ const receiptStatuses = [
   "Red",
   "Grey",
   "Simulated",
+  "Stored",
+  "Green",
+  "Queued",
+  "Signed",
+  "Submitting",
+  "Failed",
 ] as const;
 
 export default function ReceiptsPage() {
-  const { data } = useDashboard();
+  const { data, mode, hasMoreReceipts, loadMoreReceipts } = useDashboard();
   const [query, setQuery] = useState("");
   const [status, setStatus] =
     useState<(typeof receiptStatuses)[number]>("All statuses");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [pageError, setPageError] = useState("");
+
+  async function loadMore() {
+    setLoadingMore(true);
+    setPageError("");
+    try {
+      await loadMoreReceipts();
+    } catch (error) {
+      setPageError(
+        error instanceof Error ? error.message : "More receipts could not be loaded.",
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }
   const filtered = useMemo(
     () =>
       data.receipts.filter((receipt) => {
@@ -44,11 +66,15 @@ export default function ReceiptsPage() {
       <PageHeader
         eyebrow="RECEIPT ACTIVITY"
         title="Receipts"
-        description="Inspect receipt outcomes and understand what needs attention."
+        description={
+          mode === "local-demo"
+            ? "Inspect receipt outcomes and understand what needs attention."
+            : "Review the latest stored receipt records and validation colors."
+        }
         action={
           <Link className="button button-primary" href="/receipts/new">
             <Plus size={17} />
-            Create demo receipt
+            {mode === "local-demo" ? "Create demo receipt" : "Queue receipt"}
           </Link>
         }
       />
@@ -56,8 +82,12 @@ export default function ReceiptsPage() {
         <div className="notice-card notice-card-warning">
           <span className="notice-symbol">!</span>
           <div>
-            <strong>{flagged} demo receipt{flagged === 1 ? "" : "s"} need attention</strong>
-            <p>Red and Grey outcomes are examples only. Review the rule explanation before taking action.</p>
+            <strong>{flagged} receipt{flagged === 1 ? "" : "s"} need attention</strong>
+            <p>
+              {mode === "local-demo"
+                ? "Red and Grey outcomes are examples only. Review the rule explanation before taking action."
+                : "Red and Grey are stored validation colors; they are not proof of a verified ZIMRA response."}
+            </p>
           </div>
         </div>
       )}
@@ -91,14 +121,16 @@ export default function ReceiptsPage() {
         </div>
         {filtered.length === 0 ? (
           <EmptyState
-            action={
+            action={mode === "local-demo" ? (
               <Link className="button button-secondary" href="/receipts/new">
                 Create a demo receipt
               </Link>
-            }
+            ) : undefined}
             description={
               data.receipts.length === 0
-                ? "There are no demo receipts in this scenario."
+                ? mode === "local-demo"
+                  ? "There are no demo receipts in this scenario."
+                  : "No receipts are stored for this business."
                 : "No receipts match those filters. Try changing the search or status."
             }
             title="No receipts found"
@@ -148,9 +180,27 @@ export default function ReceiptsPage() {
           </div>
         )}
       </section>
+      {pageError && (
+        <div className="form-error" role="alert">
+          {pageError}
+        </div>
+      )}
+      {mode === "live" && hasMoreReceipts && (
+        <div className="load-more-row">
+          <button
+            className="button button-secondary"
+            disabled={loadingMore}
+            onClick={() => void loadMore()}
+            type="button"
+          >
+            {loadingMore ? "Loading more…" : "Load more receipts"}
+          </button>
+        </div>
+      )}
       <div className="inline-hint">
-        All receipt records and validation outcomes shown here are fixtures or
-        local simulations; none represent a verified FDMS response.
+        {mode === "local-demo"
+          ? "All receipt records and validation outcomes shown here are fixtures or local simulations; none represent a verified FDMS response."
+          : "Receipt status and validation colors are stored backend values and do not by themselves establish verified fiscal acceptance."}
       </div>
     </>
   );

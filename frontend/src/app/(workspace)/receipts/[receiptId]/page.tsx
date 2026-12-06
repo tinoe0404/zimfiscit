@@ -4,5 +4,5 @@ export default async function ReceiptPage({
   params,
 }: PageProps<"/receipts/[receiptId]">) {
   const { receiptId } = await params;
-  return <ReceiptDetail receiptId={receiptId} />;
+  return <ReceiptDetail key={receiptId} receiptId={receiptId} />;
 }

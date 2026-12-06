@@ -21,6 +21,10 @@ _JSON_FIELDS = (
     "status_code",
     "duration_ms",
     "error_code",
+    "created_alert_count",
+    "updated_alert_count",
+    "poll_interval_seconds",
+    "signal_number",
 )
 
 
