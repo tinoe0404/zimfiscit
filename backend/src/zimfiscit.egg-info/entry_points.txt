@@ -1,0 +1,3 @@
+[console_scripts]
+zimfiscit-alert-worker = zimfiscit.alert_worker:main
+zimfiscit-link-account = zimfiscit.account_admin:main
