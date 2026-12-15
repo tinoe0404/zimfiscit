@@ -25,8 +25,14 @@ export default function NewDevicePage() {
   const [branch, setBranch] = useState("");
   const [name, setName] = useState("");
   const [serialNumber, setSerialNumber] = useState("");
+  const [environment, setEnvironment] = useState<"test" | "production">("test");
+  const [zimraDeviceId, setZimraDeviceId] = useState("");
+  const [modelName, setModelName] = useState("Server");
+  const [modelVersion, setModelVersion] = useState("v1");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const isLive = mode === "live";
 
   function advance() {
     setError("");
@@ -34,64 +40,91 @@ export default function NewDevicePage() {
       setError("Enter a branch name.");
       return;
     }
-    if (step === 1 && (!name.trim() || !serialNumber.trim())) {
-      setError("Enter a device name and serial number.");
-      return;
+    if (step === 1) {
+      if (!serialNumber.trim()) {
+        setError("Enter a serial number.");
+        return;
+      }
+      if (!isLive && !name.trim()) {
+        setError("Enter a device name and serial number.");
+        return;
+      }
+      if (isLive) {
+        const parsedId = Number(zimraDeviceId);
+        if (!Number.isInteger(parsedId) || parsedId <= 0) {
+          setError("Enter a positive integer FDMS device ID.");
+          return;
+        }
+        if (!modelName.trim() || !modelVersion.trim()) {
+          setError("Enter a model name and version.");
+          return;
+        }
+      }
     }
     setStep((current) => Math.min(current + 1, steps.length - 1));
   }
 
   async function finish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!name.trim() || !branch.trim() || !serialNumber.trim()) {
+    if (!branch.trim() || !serialNumber.trim()) {
       setError("Complete each required field before continuing.");
       return;
     }
+    if (!isLive && !name.trim()) {
+      setError("Complete each required field before continuing.");
+      return;
+    }
+    let parsedDeviceId: number | undefined;
+    if (isLive) {
+      parsedDeviceId = Number(zimraDeviceId);
+      if (!Number.isInteger(parsedDeviceId) || parsedDeviceId <= 0) {
+        setError("Enter a positive integer FDMS device ID.");
+        return;
+      }
+      if (!modelName.trim() || !modelVersion.trim()) {
+        setError("Enter a model name and version.");
+        return;
+      }
+    }
+
     setSaving(true);
     setError("");
     try {
       await addDevice({
-        name: name.trim(),
+        name: (isLive ? branch : name).trim(),
         branch: branch.trim(),
         serialNumber: serialNumber.trim(),
+        ...(isLive
+          ? {
+              environment,
+              zimraDeviceId: parsedDeviceId,
+              modelName: modelName.trim(),
+              modelVersion: modelVersion.trim(),
+            }
+          : {}),
       });
       router.push("/devices");
     } catch (actionError) {
       setError(
         actionError instanceof Error
           ? actionError.message
-          : "The simulated setup could not be completed.",
+          : "The device could not be saved.",
       );
     } finally {
       setSaving(false);
     }
   }
 
-  if (mode === "live") {
-    return (
-      <>
-        <PageHeader
-          eyebrow="DEVICE ONBOARDING"
-          title="Device registration is unavailable"
-          description="Live device lifecycle operations are not enabled in this integration."
-        />
-        <ScenarioNote>
-          This form is limited to local demo mode. Production onboarding requires
-          verified taxpayer, device, and certificate workflows.
-        </ScenarioNote>
-        <Link className="button button-secondary" href="/devices">
-          <ArrowLeft size={16} /> Back to devices
-        </Link>
-      </>
-    );
-  }
-
   return (
     <>
       <PageHeader
-        eyebrow="DEVICE ONBOARDING · DEMO"
+        eyebrow={isLive ? "DEVICE SETUP · LOCAL ONLY" : "DEVICE ONBOARDING · DEMO"}
         title="Add a fiscal device"
-        description="Explore the setup flow. This does not register a device or contact ZIMRA."
+        description={
+          isLive
+            ? "Save local device metadata. This does not register the device or contact ZIMRA."
+            : "Explore the setup flow. This does not register a device or contact ZIMRA."
+        }
       />
       <div className="wizard-layout">
         <section className="panel wizard-panel">
@@ -125,6 +158,22 @@ export default function NewDevicePage() {
                     value={branch}
                   />
                 </label>
+                {isLive && (
+                  <label className="form-field">
+                    <span>Environment</span>
+                    <select
+                      onChange={(event) =>
+                        setEnvironment(
+                          event.target.value === "production" ? "production" : "test",
+                        )
+                      }
+                      value={environment}
+                    >
+                      <option value="test">Test</option>
+                      <option value="production">Production</option>
+                    </select>
+                  </label>
+                )}
               </div>
             )}
 
@@ -132,21 +181,61 @@ export default function NewDevicePage() {
               <div className="wizard-step-content">
                 <div className="wizard-step-icon"><Laptop size={21} /></div>
                 <h2>Device details</h2>
-                <p>Use sample identifiers only. No activation key is needed here.</p>
-                <label className="form-field">
-                  <span>Device name <span className="required-mark">*</span></span>
-                  <input
-                    onChange={(event) => setName(event.target.value)}
-                    placeholder="e.g. Borrowdale counter"
-                    required
-                    value={name}
-                  />
-                </label>
+                <p>
+                  {isLive
+                    ? "Enter local device metadata. No activation key or certificate is submitted to ZIMRA."
+                    : "Use sample identifiers only. No activation key is needed here."}
+                </p>
+                {isLive ? (
+                  <>
+                    <label className="form-field">
+                      <span>FDMS device ID <span className="required-mark">*</span></span>
+                      <input
+                        inputMode="numeric"
+                        min={1}
+                        onChange={(event) => setZimraDeviceId(event.target.value)}
+                        placeholder="e.g. 10002"
+                        required
+                        type="number"
+                        value={zimraDeviceId}
+                      />
+                    </label>
+                    <label className="form-field">
+                      <span>Model name <span className="required-mark">*</span></span>
+                      <input
+                        onChange={(event) => setModelName(event.target.value)}
+                        placeholder="e.g. Server"
+                        required
+                        value={modelName}
+                      />
+                    </label>
+                    <label className="form-field">
+                      <span>Model version <span className="required-mark">*</span></span>
+                      <input
+                        onChange={(event) => setModelVersion(event.target.value)}
+                        placeholder="e.g. v1"
+                        required
+                        value={modelVersion}
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <label className="form-field">
+                    <span>Device name <span className="required-mark">*</span></span>
+                    <input
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder="e.g. Borrowdale counter"
+                      required
+                      value={name}
+                    />
+                  </label>
+                )}
                 <label className="form-field">
                   <span>Serial number <span className="required-mark">*</span></span>
                   <input
+                    maxLength={20}
                     onChange={(event) => setSerialNumber(event.target.value)}
-                    placeholder="e.g. DEMO-DEVICE-001"
+                    placeholder="e.g. DEV-001"
                     required
                     value={serialNumber}
                   />
@@ -159,18 +248,38 @@ export default function NewDevicePage() {
                 <div className="wizard-step-icon wizard-step-icon-success">
                   <ShieldCheck size={21} />
                 </div>
-                <h2>Review demo setup</h2>
-                <p>Confirm the sample details before adding this device to the demo.</p>
+                <h2>{isLive ? "Review local device metadata" : "Review demo setup"}</h2>
+                <p>
+                  {isLive
+                    ? "Confirm the details before saving this device record locally."
+                    : "Confirm the sample details before adding this device to the demo."}
+                </p>
                 <div className="review-card">
                   <div><span>Business account</span><strong>{business?.name || "Not available"}</strong></div>
                   <div><span>Branch</span><strong>{branch || "Not provided"}</strong></div>
-                  <div><span>Device name</span><strong>{name || "Not provided"}</strong></div>
+                  {isLive ? (
+                    <>
+                      <div><span>Environment</span><strong>{environment}</strong></div>
+                      <div><span>FDMS device ID</span><strong>{zimraDeviceId || "Not provided"}</strong></div>
+                      <div><span>Model</span><strong>{modelName} {modelVersion}</strong></div>
+                    </>
+                  ) : (
+                    <div><span>Device name</span><strong>{name || "Not provided"}</strong></div>
+                  )}
                   <div><span>Serial number</span><strong>{serialNumber || "Not provided"}</strong></div>
-                  <div><span>Registration status</span><strong className="review-demo-status">Demo only · not registered</strong></div>
+                  <div>
+                    <span>Registration status</span>
+                    <strong className="review-demo-status">
+                      {isLive
+                        ? "Pending · not registered with ZIMRA"
+                        : "Demo only · not registered"}
+                    </strong>
+                  </div>
                 </div>
                 <ScenarioNote>
-                  The device will appear as an unregistered demo device. No taxpayer
-                  information, activation key, certificate, or FDMS request is used.
+                  {isLive
+                    ? "This device will be saved locally as pending and is not registered with ZIMRA. No activation key, certificate, or FDMS request is used."
+                    : "The device will appear as an unregistered demo device. No taxpayer information, activation key, certificate, or FDMS request is used."}
                 </ScenarioNote>
               </div>
             )}
@@ -200,7 +309,13 @@ export default function NewDevicePage() {
                 </button>
               ) : (
                 <button className="button button-primary" disabled={saving} type="submit">
-                  {saving ? "Adding demo device…" : "Add demo device"}
+                  {saving
+                    ? isLive
+                      ? "Saving device…"
+                      : "Adding demo device…"
+                    : isLive
+                      ? "Save local device"
+                      : "Add demo device"}
                   <Check size={16} />
                 </button>
               )}
@@ -210,11 +325,11 @@ export default function NewDevicePage() {
 
         <aside className="wizard-aside">
           <div className="wizard-aside-icon"><CircleHelp size={20} /></div>
-          <h3>What would happen in the real flow?</h3>
+          <h3>What happens during ZIMRA registration?</h3>
           <p>
-            A production flow would verify taxpayer details, create a certificate,
-            and register with FDMS. Those steps are deliberately not simulated as
-            successful here.
+            A full registration flow verifies taxpayer details, issues a device
+            certificate, and syncs configuration with FDMS. Those steps are
+            deliberately blocked until ZIMRA test access and vectors are available.
           </p>
           <Link className="text-link" href="/devices">
             Back to device list <ArrowRight size={14} />

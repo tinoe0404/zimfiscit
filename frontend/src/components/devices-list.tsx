@@ -42,12 +42,12 @@ export function DevicesList() {
             ? "Monitor connectivity, fiscal-day state, and certificate dates."
             : "Review stored device registration state and the latest reported fields."
         }
-        action={mode === "local-demo" ? (
+        action={
           <Link className="button button-primary" href="/devices/new">
             <Plus size={17} />
             Add a device
           </Link>
-        ) : undefined}
+        }
       />
       <section className="panel directory-panel">
         <div className="list-toolbar list-toolbar-wrap">
@@ -82,11 +82,9 @@ export function DevicesList() {
         {filtered.length === 0 ? (
           <EmptyState
             action={
-              mode === "local-demo" ? (
-                <Link className="button button-secondary" href="/devices/new">
-                  Add a demo device
-                </Link>
-              ) : undefined
+              <Link className="button button-secondary" href="/devices/new">
+                {mode === "local-demo" ? "Add a demo device" : "Add a device"}
+              </Link>
             }
             description={
               data.devices.length === 0

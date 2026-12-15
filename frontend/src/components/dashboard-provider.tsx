@@ -22,6 +22,7 @@ import type {
 import {
   parseAlertPageData,
   parseDashboardData,
+  parseDeviceDetailData,
   parseFiscalDayPageData,
   parseReceiptPageData,
 } from "@/lib/dashboard-mapping";
@@ -337,12 +338,35 @@ export function DashboardProvider({
   );
   const addDevice = useCallback(
     async (input: NewDeviceInput) => {
-      if (mode !== "local-demo") {
-        throw new Error("Device creation is not available in live mode.");
+      if (mode === "local-demo") {
+        await service.addDevice(input);
+        refresh();
+        setNotice("Demo device added. It is not registered with ZIMRA.");
+        return;
       }
-      await service.addDevice(input);
-      refresh();
-      setNotice("Demo device added. It is not registered with ZIMRA.");
+      const response = await fetch("/api/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const result = await readJson(response);
+      if (!response.ok) {
+        const message =
+          typeof result === "object" &&
+          result !== null &&
+          !Array.isArray(result) &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : "The device could not be saved.";
+        throw new Error(message);
+      }
+      const detail = parseDeviceDetailData(result);
+      setData((current) => ({
+        ...current,
+        devices: [detail.device, ...current.devices],
+      }));
+      setNotice("Device saved locally. It is not registered with ZIMRA.");
     },
     [mode, refresh, service],
   );

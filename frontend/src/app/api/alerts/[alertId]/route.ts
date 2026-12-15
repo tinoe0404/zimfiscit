@@ -1,4 +1,4 @@
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import {
   changeAlertStatus,
   DashboardApiError,
@@ -9,8 +9,8 @@ interface RouteContext {
 }
 
 export async function POST(request: Request, context: RouteContext) {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       { code: "AUTHENTICATION_REQUIRED", error: "Sign in to update alerts." },
       { status: 401, headers: { "Cache-Control": "no-store" } },
@@ -41,7 +41,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const { alertId } = await context.params;
   try {
-    await changeAlertStatus(session.user.id, alertId, body.status);
+    await changeAlertStatus(session.subject, alertId, body.status);
     return Response.json(
       { status: body.status },
       { headers: { "Cache-Control": "no-store" } },

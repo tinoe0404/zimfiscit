@@ -20,15 +20,15 @@ Follows `SYSTEM_DESIGN.md` and `DATABASE_DESIGN.md`.
 
 ## 3. Authentication
 
-- Dashboard sign-in uses Google OAuth through Auth.js (NextAuth). OAuth credentials are environment configuration; see `DASHBOARD_AUTH.md`. Local development without Google credentials runs an explicitly labeled mock-data demo and is not an authenticated principal.
-- The browser holds only the Auth.js session cookie; it never receives backend service credentials or business API keys.
-- The server-side session includes Google's stable subject as `session.user.id`; this identifier is not itself authorization.
-- Dashboard requests to FastAPI go through a Next.js backend-for-frontend (BFF). Each BFF route validates the Auth.js session, then mints a 60-second HS256 service JWT with `iss=zimfiscit-dashboard`, `aud=zimfiscit-api`, and `token_use=dashboard_bff`, signed with the server-only `DASHBOARD_BFF_SECRET`. FastAPI verifies those claims and resolves the subject to one business through `accounts.google_subject`. Unlinked subjects receive `401`; the BFF presents that to the browser as a business-access error. Callers cannot select a tenant.
-- Live dashboard mode is read-only except alert acknowledge/resolve, API-key management, and queue-only receipt intake. The BFF exposes dashboard reads (`/api/dashboard`, `/api/receipts`, `/api/receipts/{receiptId}`, `/api/devices/[deviceId]`, `/api/fiscal-days`, `/api/alerts`), alert actions (`/api/alerts/{alertId}`), API-key management (`/api/api-keys`, `/api/api-keys/{apiKeyId}`), and receipt intake (`POST /api/receipts`); local demo mode never reaches the backend. Receipt intake stores a queued record only and does not sign or submit to ZIMRA.
-- Account provisioning is operator-assisted in the MVP: create the business and link the verified Google subject with the `zimfiscit-link-account` command. There is no self-service sign-up or in-app linking. One Google account maps to one business; multiple human users per business are deferred. See `DASHBOARD_AUTH.md`.
+- Dashboard sign-in uses email/password credentials verified by FastAPI. `DASHBOARD_SESSION_SECRET` signs the HttpOnly dashboard session cookie; `DASHBOARD_BFF_SECRET` authenticates the BFF to FastAPI and the login call. Local development without those settings runs an explicitly labeled mock-data demo and is not an authenticated principal.
+- The browser holds only the signed dashboard session cookie; it never receives backend service credentials or business API keys.
+- The session subject is the internal account UUID (`accounts.id`); it is not itself authorization.
+- Dashboard requests to FastAPI go through a Next.js backend-for-frontend (BFF). Dashboard sign-in calls `POST /api/v1/dashboard-auth/login` with the server-only `X-Dashboard-BFF-Secret` header; each BFF data route validates the dashboard session, then mints a 60-second HS256 service JWT with `iss=zimfiscit-dashboard`, `aud=zimfiscit-api`, and `token_use=dashboard_bff`, signed with `DASHBOARD_BFF_SECRET`. FastAPI verifies those claims and resolves the subject to one business through `accounts.id`. Unknown subjects receive `401`; the BFF presents that to the browser as a business-access error. Callers cannot select a tenant.
+- Live dashboard mode allows alert acknowledge/resolve, API-key management, and queue-only receipt intake. The BFF exposes dashboard reads (`/api/dashboard`, `/api/receipts`, `/api/receipts/{receiptId}`, `/api/devices/[deviceId]`, `/api/fiscal-days`, `/api/alerts`), alert actions (`/api/alerts/{alertId}`), API-key management (`/api/api-keys`, `/api/api-keys/{apiKeyId}`), and receipt intake (`POST /api/receipts`); local demo mode never reaches the backend. Receipt intake stores a queued record only and does not sign or submit to ZIMRA.
+- Account provisioning is operator-assisted in the MVP: create the business and a dashboard account with the `zimfiscit-account` CLI. There is no self-service sign-up or in-app account creation. One login account maps to one business; multiple human users per business are deferred. See `DASHBOARD_AUTH.md`.
 - POS/ERP integrations use `Authorization: Bearer <business_api_key>`. Each key is associated with exactly one business; a device-scoped key may be restricted to one device.
 - Keys are shown once on creation and stored hashed.
-- The authenticated Google subject or API key determines business scope. Do not accept `business_id` from a caller to select a tenant. Wrong or foreign resource IDs return `404`, not `403`, so IDs cannot be probed.
+- The authenticated dashboard account or API key determines business scope. Do not accept `business_id` from a caller to select a tenant. Wrong or foreign resource IDs return `404`, not `403`, so IDs cannot be probed.
 - The initial human actor is the business account holder. Staff users and roles are outside the MVP until confirmed.
 - API-key management is available only in the authenticated dashboard: `GET /api-keys`, `POST /api-keys`, and `DELETE /api-keys/{id}` (revoke). The request never accepts a business ID; new keys inherit the session's business scope.
 - Protected reads accept business-scoped bearer keys, device-scoped bearer keys
@@ -457,9 +457,9 @@ We provide thin clients in TypeScript and Python that:
 
 Resolved 6 December 2026:
 
-- Dashboard sign-in uses Google OAuth through Auth.js, with a short-lived service JWT from the Next.js BFF to FastAPI and server-side Google-subject-to-business resolution.
-- MVP account provisioning is operator-assisted; one Google account maps to one business, and there is no self-service sign-up.
-- Live dashboard integration is read-only except alert acknowledge/resolve.
+- Dashboard sign-in uses email/password credentials verified by FastAPI, with a short-lived service JWT from the Next.js BFF to FastAPI and server-side account-to-business resolution.
+- MVP account provisioning is operator-assisted; one login account maps to one business, and there is no self-service sign-up.
+- Live dashboard integration allows alert acknowledge/resolve, API-key management, and queue-only receipt intake.
 
 Resolved 5 December 2026:
 

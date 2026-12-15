@@ -9,7 +9,7 @@ Scope: a business-facing fiscalization platform with a dashboard and business-sc
 - **Read and visually checked against the PDF:** spec sections 11 to 13 cover QR construction, CSR/certificate examples and receipt/fiscal-day signing rules. Their worked examples contain unresolved inconsistencies; no signing or hash implementation is verified.
 - **Assumed:** the stack, hosting, queue behaviour, alert channels and all timings below. Marked **[assumption]**.
 - **Product decision:** one business per account, with multiple fiscal devices. POS/ERP integrations act for that business using credentials scoped to it.
-- **Selected and implemented:** Google OAuth through Auth.js (NextAuth) for dashboard sign-in, with a Next.js BFF between the browser and FastAPI. The BFF mints a short-lived service JWT whose subject is resolved to a business server-side. MVP account provisioning is operator-assisted: one Google account maps to one business. Multiple human users per business and staff roles remain out of scope. See `DASHBOARD_AUTH.md`.
+- **Selected and implemented:** Email/password dashboard sign-in verified by FastAPI, with a Next.js BFF between the browser and FastAPI. The BFF mints a short-lived service JWT whose subject is resolved to a business server-side. MVP account provisioning is operator-assisted: one login account maps to one business. Multiple human users per business and staff roles remain out of scope. See `DASHBOARD_AUTH.md`.
 
 ## 2. MVP goals and non-goals
 
@@ -31,7 +31,7 @@ Non-goals for the MVP
 
 ```
  Business account holder        POS / ERP integration
-        | Auth.js session                | business API key
+        | dashboard session              | business API key
         v                                |
  +-------------+                         |
  | Dashboard   |                         |
@@ -65,8 +65,8 @@ Non-goals for the MVP
 | API | Python, FastAPI | Auth, validate invoices, store them, return receipt data, expose status |
 | Worker | Python | Sign receipts, call ZIMRA, run fiscal day scheduler, retries, alert checks |
 | Database | Postgres (Neon, direct connection for the worker) | Source of truth for devices, days, receipts, queue state, audit |
-| Dashboard | Next.js on Vercel **[assumption]** | Google OAuth sign-in via Auth.js; business profile, invoice entry, devices, receipt errors, alerts, integration settings |
-| BFF | Next.js server-side route handlers | Validate the Auth.js session, resolve its Google subject to a business, and call FastAPI without exposing service credentials to the browser |
+| Dashboard | Next.js on Vercel **[assumption]** | Email/password sign-in; business profile, invoice entry, devices, receipt errors, alerts, integration settings |
+| BFF | Next.js server-side route handlers | Validate the dashboard session, resolve its account subject to a business, and call FastAPI without exposing service credentials to the browser |
 | Secrets | Host secret manager **[assumption]** | Master key that encrypts device private keys |
 
 API and worker are separate processes from one codebase. Only the worker holds decrypted keys and talks to ZIMRA.
@@ -77,7 +77,7 @@ Business account (one taxpayer) → Device (one registered fiscal device, one ce
 
 - A business is the tenant boundary. A business account can own multiple devices.
 - A dashboard session or API key resolves to one business on the server. Callers cannot select a different business by supplying a `business_id`.
-- The dashboard browser reaches FastAPI only through the BFF. The BFF-to-API trust mechanism and Google-subject-to-business mapping are implemented. The browser never holds a business API key or the BFF signing secret.
+- The dashboard browser reaches FastAPI only through the BFF. The BFF-to-API trust mechanism and account-to-business mapping are implemented. The browser never holds a business API key or the BFF signing secret.
 - Live dashboard access is read-only except alert acknowledge/resolve. Other write workflows stay local-demo-only until their production forms and APIs are implemented.
 - A POS/ERP provider is an integration client, not a tenant. Its credential is issued for the business that authorized it.
 - Every ZIMRA call is made for one `deviceID` with that device's certificate.

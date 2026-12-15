@@ -1,33 +1,33 @@
-import { auth, isGoogleAuthConfigured, isLocalDemoMode } from "@/auth";
+import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import {
-  NextResponse,
-  type NextFetchEvent,
-  type NextRequest,
-} from "next/server";
-import type { NextAuthRequest } from "next-auth";
+  isDashboardAuthConfigured,
+  isLocalDemoMode,
+  SESSION_COOKIE_NAME,
+  verifySessionToken,
+} from "@/lib/session-token";
 
-const authenticatedProxy = auth(
-  (request: NextAuthRequest, _event: NextFetchEvent) => {
-    void _event;
+export default async function proxy(
+  request: NextRequest,
+  _event: NextFetchEvent,
+) {
+  void _event;
 
-    if (request.auth?.user) {
-      return NextResponse.next();
-    }
-
-    return NextResponse.redirect(new URL("/sign-in", request.nextUrl));
-  },
-);
-
-export default function proxy(request: NextRequest, event: NextFetchEvent) {
-  if (isLocalDemoMode) {
+  if (isLocalDemoMode()) {
     return NextResponse.next();
   }
 
-  if (!isGoogleAuthConfigured) {
+  if (!isDashboardAuthConfigured()) {
     return NextResponse.redirect(new URL("/sign-in", request.nextUrl));
   }
 
-  return authenticatedProxy(request, event);
+  const session = await verifySessionToken(
+    request.cookies.get(SESSION_COOKIE_NAME)?.value,
+  );
+  if (session) {
+    return NextResponse.next();
+  }
+
+  return NextResponse.redirect(new URL("/sign-in", request.nextUrl));
 }
 
 export const config = {

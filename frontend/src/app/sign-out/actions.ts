@@ -1,7 +1,9 @@
 "use server";
 
-import { signOut } from "@/auth";
+import { redirect } from "next/navigation";
+import { destroySession } from "@/lib/session";
 
 export async function signOutFromWorkspace() {
-  await signOut({ redirectTo: "/sign-in" });
+  await destroySession();
+  redirect("/sign-in");
 }

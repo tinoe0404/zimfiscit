@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { DashboardProvider } from "@/components/dashboard-provider";
-import { auth, isGoogleAuthConfigured, isLocalDemoMode } from "@/auth";
+import { getSession } from "@/lib/session";
+import { isLocalDemoMode } from "@/lib/session-token";
 import {
   DashboardApiError,
   getDashboardData,
@@ -13,17 +14,18 @@ export const dynamic = "force-dynamic";
 export default async function WorkspaceLayout({
   children,
 }: LayoutProps<"/">) {
-  const session = isGoogleAuthConfigured ? await auth() : null;
+  const localDemo = isLocalDemoMode();
+  const session = localDemo ? null : await getSession();
 
-  if (!isLocalDemoMode && !session?.user) {
+  if (!localDemo && !session) {
     redirect("/sign-in");
   }
 
   let initialData: DashboardData | null = null;
   let initialLoadError: string | null = null;
-  if (!isLocalDemoMode && session?.user?.id) {
+  if (!localDemo && session) {
     try {
-      initialData = await getDashboardData(session.user.id);
+      initialData = await getDashboardData(session.subject);
     } catch (error) {
       if (!(error instanceof DashboardApiError)) throw error;
       initialLoadError = error.message;
@@ -34,15 +36,15 @@ export default async function WorkspaceLayout({
     <DashboardProvider
       initialData={initialData}
       initialLoadError={initialLoadError}
-      mode={isLocalDemoMode ? "local-demo" : "live"}
+      mode={localDemo ? "local-demo" : "live"}
     >
       <AppShell
-        canSignOut={Boolean(session?.user)}
-        identityLabel={isLocalDemoMode ? "Local demo" : "Google account"}
+        canSignOut={Boolean(session)}
+        identityLabel={localDemo ? "Local demo" : "Signed in"}
         userName={
-          session?.user?.name ??
-          session?.user?.email ??
-          (isLocalDemoMode ? "Local demo account" : "Business account")
+          session?.name ??
+          session?.email ??
+          (localDemo ? "Local demo account" : "Business account")
         }
       >
         {children}

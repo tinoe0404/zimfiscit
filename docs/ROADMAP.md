@@ -15,7 +15,7 @@ Follows `SYSTEM_DESIGN.md`, `DATABASE_DESIGN.md` and `API_SPEC.md`.
 
 - **Team [assumption]:** timeline depends on team size and availability. Keep the order below even if work is part-time.
 - **Stack:** Python/FastAPI, Postgres, and a Next.js/TypeScript dashboard are proposed. Hosting for the API and worker is not yet chosen.
-- **Frontend-first:** the one-business-per-account dashboard is built and reviewed. Its live read integration, Google sign-in, BFF boundary, and alert actions are implemented; remaining demo-only write workflows wait on their backend contracts. ZIMRA access and product discovery continue in parallel.
+- **Frontend-first:** the one-business-per-account dashboard is built and reviewed. Its live read integration, email/password sign-in, BFF boundary, and alert actions are implemented; remaining demo-only write workflows wait on their backend contracts. ZIMRA access and product discovery continue in parallel.
 
 ## 3. Parallel discovery (starts immediately)
 

@@ -4,7 +4,9 @@ This folder contains the current MVP design and the ZIMRA source documentation.
 
 ## Start here
 
+- [Project vision, modules, and build progress](PROJECT_VISION.md)
 - [Build status: completed and remaining work](BUILD_STATUS.md)
+- [Handoff and staging runbook](HANDOFF.md)
 - [MVP build requirements](MVP_BUILD_REQUIREMENTS.md)
 - [End-to-end implementation plan](END_TO_END_IMPLEMENTATION_PLAN.md)
 - [Roadmap](ROADMAP.md)

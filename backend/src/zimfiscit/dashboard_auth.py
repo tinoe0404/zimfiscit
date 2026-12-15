@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 import jwt
 from jwt import InvalidTokenError
-from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from zimfiscit.api_keys import ApiKeyPrincipal
@@ -34,10 +35,13 @@ def authenticate_dashboard_token(
     if claims.get("token_use") != "dashboard_bff" or not isinstance(subject, str):
         return None
 
+    try:
+        account_id = UUID(subject)
+    except ValueError:
+        return None
+
     with sessions() as session:
-        account = session.scalar(
-            select(Account).where(Account.google_subject == subject)
-        )
+        account = session.get(Account, account_id)
         if account is None:
             return None
         return ApiKeyPrincipal(

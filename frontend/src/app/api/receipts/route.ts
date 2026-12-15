@@ -1,4 +1,4 @@
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import {
   DashboardApiError,
   createQueuedReceipt,
@@ -8,8 +8,8 @@ import {
 const NO_STORE = { "Cache-Control": "no-store" };
 
 export async function GET(request: Request) {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       {
         code: "AUTHENTICATION_REQUIRED",
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const page = await getReceiptPage(session.user.id, {
+    const page = await getReceiptPage(session.subject, {
       cursor,
       limit,
       deviceId,
@@ -54,8 +54,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       {
         code: "AUTHENTICATION_REQUIRED",
@@ -123,7 +123,7 @@ export async function POST(request: Request) {
   const parsedTaxId = typeof taxId === "number" && Number.isInteger(taxId) && taxId >= 0 ? taxId : 1;
 
   try {
-    const receipt = await createQueuedReceipt(session.user.id, {
+    const receipt = await createQueuedReceipt(session.subject, {
       deviceId,
       invoiceNumber: invoiceNumber.trim(),
       currency,

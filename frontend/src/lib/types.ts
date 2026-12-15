@@ -183,6 +183,11 @@ export interface NewDeviceInput {
   name: string;
   branch: string;
   serialNumber: string;
+  environment?: "test" | "production";
+  zimraDeviceId?: number;
+  modelName?: string;
+  modelVersion?: string;
+  operatingMode?: string;
 }
 
 export interface ApiKeySummary {

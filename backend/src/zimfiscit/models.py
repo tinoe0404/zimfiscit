@@ -50,19 +50,25 @@ class Business(Base):
 class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = (
-        UniqueConstraint("google_subject", name="uq_accounts_google_subject"),
+        UniqueConstraint("email", name="uq_accounts_email"),
         UniqueConstraint("business_id", name="uq_accounts_business_id"),
     )
 
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), primary_key=True, default=uuid4
     )
-    google_subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    name: Mapped[str | None] = mapped_column(String(200))
     business_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("businesses.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    failed_login_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

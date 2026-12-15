@@ -87,6 +87,111 @@ function configuration() {
   return { baseUrl, secret };
 }
 
+function parseLoginResponse(value: unknown): {
+  subject: string;
+  email: string;
+  name: string | null;
+} {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    !("subject" in value) ||
+    typeof value.subject !== "string" ||
+    !value.subject ||
+    !("email" in value) ||
+    typeof value.email !== "string" ||
+    !value.email
+  ) {
+    throw new DashboardApiError(
+      "The backend returned an invalid response.",
+      502,
+      "INVALID_BACKEND_RESPONSE",
+    );
+  }
+  const name =
+    "name" in value && typeof value.name === "string" ? value.name : null;
+  return { subject: value.subject, email: value.email, name };
+}
+
+async function dashboardAuthPost(
+  path: string,
+  body: Record<string, unknown>,
+  fallbackMessage: string,
+  fallbackCode: string,
+): Promise<{ subject: string; email: string; name: string | null }> {
+  const { baseUrl, secret } = configuration();
+  const response = await fetch(new URL(path, baseUrl.origin), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Dashboard-BFF-Secret": secret,
+    },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    redirect: "error",
+  });
+  const payload = response.status === 204 ? null : await readJson(response);
+  if (!response.ok) {
+    const problem =
+      typeof payload === "object" && payload !== null && !Array.isArray(payload)
+        ? payload
+        : {};
+    const detail =
+      "detail" in problem && typeof problem.detail === "string"
+        ? problem.detail
+        : fallbackMessage;
+    const code =
+      "code" in problem && typeof problem.code === "string"
+        ? problem.code
+        : fallbackCode;
+    if (response.status === 401 && code === "INVALID_CREDENTIALS") {
+      throw new DashboardApiError(
+        "The email address or password is incorrect.",
+        response.status,
+        code,
+      );
+    }
+    throw new DashboardApiError(detail, response.status, code);
+  }
+  return parseLoginResponse(payload);
+}
+
+export async function loginDashboardUser(
+  email: string,
+  password: string,
+): Promise<{ subject: string; email: string; name: string | null }> {
+  return dashboardAuthPost(
+    "/api/v1/dashboard-auth/login",
+    { email, password },
+    "Sign-in could not be completed.",
+    "SIGN_IN_FAILED",
+  );
+}
+
+export async function signupDashboardUser(input: {
+  email: string;
+  password: string;
+  name?: string | null;
+  businessName: string;
+  tin: string;
+  vatNumber?: string | null;
+}): Promise<{ subject: string; email: string; name: string | null }> {
+  return dashboardAuthPost(
+    "/api/v1/dashboard-auth/signup",
+    {
+      email: input.email,
+      password: input.password,
+      ...(input.name ? { name: input.name } : {}),
+      business_name: input.businessName,
+      tin: input.tin,
+      ...(input.vatNumber ? { vat_number: input.vatNumber } : {}),
+    },
+    "Account registration could not be completed.",
+    "SIGN_UP_FAILED",
+  );
+}
+
 async function dashboardToken(subject: string, secret: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ token_use: "dashboard_bff" })
@@ -116,7 +221,7 @@ async function backendRequest<T>(
   subject: string,
   path: string,
   parse: (value: unknown) => T,
-  method: "GET" | "POST" | "DELETE" = "GET",
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
   body?: unknown,
 ): Promise<T> {
   const { baseUrl, secret } = configuration();
@@ -150,7 +255,7 @@ async function backendRequest<T>(
         : "BACKEND_REQUEST_FAILED";
     if (response.status === 401) {
       throw new DashboardApiError(
-        "This Google account is not linked to a business, or BFF authentication is misconfigured.",
+        "This account is not linked to a business, or BFF authentication is misconfigured.",
         403,
         "BUSINESS_ACCESS_NOT_CONFIGURED",
       );
@@ -227,7 +332,7 @@ async function currentDayForDevice(
 export async function getDashboardData(subject: string): Promise<DashboardData> {
   if (!subject.trim()) {
     throw new DashboardApiError(
-      "A valid Google account session is required.",
+      "A valid account session is required.",
       401,
       "AUTHENTICATION_REQUIRED",
     );
@@ -580,4 +685,106 @@ export async function createQueuedReceipt(
     business.name,
     device ? deviceLabel(device) : "Unknown device",
   );
+}
+
+export async function createDevice(
+  subject: string,
+  input: {
+    environment: "test" | "production";
+    zimraDeviceId: number;
+    serialNo: string;
+    modelName: string;
+    modelVersion: string;
+    branchName?: string | null;
+    operatingMode?: string | null;
+    dayMaxHours?: number | null;
+    dayEndNotifyHours?: number | null;
+  },
+): Promise<DeviceDetailData> {
+  const [device, business] = await Promise.all([
+    backendRequest(
+      subject,
+      "/api/v1/devices",
+      parseDeviceDetailApiRecord,
+      "POST",
+      {
+        environment: input.environment,
+        zimra_device_id: input.zimraDeviceId,
+        serial_no: input.serialNo,
+        model_name: input.modelName,
+        model_version: input.modelVersion,
+        ...(input.branchName !== undefined ? { branch_name: input.branchName } : {}),
+        ...(input.operatingMode !== undefined
+          ? { operating_mode: input.operatingMode }
+          : {}),
+        ...(input.dayMaxHours !== undefined
+          ? { day_max_hrs: input.dayMaxHours }
+          : {}),
+        ...(input.dayEndNotifyHours !== undefined
+          ? { day_end_notify_hrs: input.dayEndNotifyHours }
+          : {}),
+      },
+    ),
+    getBusiness(subject),
+  ]);
+  const businessUi: Business = {
+    id: business.id,
+    name: business.name,
+    tin: business.tin,
+    vatNumber: business.vat_number,
+    branchCount: 0,
+    status: "Linked",
+  };
+  return {
+    device: mapDeviceDetail(device, businessUi, null),
+    recentReceipts: [],
+  };
+}
+
+export async function updateDevice(
+  subject: string,
+  deviceId: string,
+  input: {
+    serialNo?: string;
+    modelName?: string;
+    modelVersion?: string;
+    branchName?: string | null;
+    operatingMode?: string | null;
+    dayMaxHours?: number | null;
+    dayEndNotifyHours?: number | null;
+  },
+): Promise<DeviceDetailData> {
+  assertUuid(deviceId, "device");
+  const body: Record<string, unknown> = {};
+  if (input.serialNo !== undefined) body.serial_no = input.serialNo;
+  if (input.modelName !== undefined) body.model_name = input.modelName;
+  if (input.modelVersion !== undefined) body.model_version = input.modelVersion;
+  if (input.branchName !== undefined) body.branch_name = input.branchName;
+  if (input.operatingMode !== undefined) body.operating_mode = input.operatingMode;
+  if (input.dayMaxHours !== undefined) body.day_max_hrs = input.dayMaxHours;
+  if (input.dayEndNotifyHours !== undefined)
+    body.day_end_notify_hrs = input.dayEndNotifyHours;
+
+  const [device, business] = await Promise.all([
+    backendRequest(
+      subject,
+      `/api/v1/devices/${encodeURIComponent(deviceId)}`,
+      parseDeviceDetailApiRecord,
+      "PATCH",
+      body,
+    ),
+    getBusiness(subject),
+  ]);
+  const businessUi: Business = {
+    id: business.id,
+    name: business.name,
+    tin: business.tin,
+    vatNumber: business.vat_number,
+    branchCount: 0,
+    status: "Linked",
+  };
+  return {
+    device: mapDeviceDetail(device, businessUi, null),
+    recentReceipts: [],
+  };
 }

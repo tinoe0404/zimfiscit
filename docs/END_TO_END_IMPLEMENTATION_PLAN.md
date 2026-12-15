@@ -19,7 +19,7 @@ The MVP does **not** include a full POS/accounting/inventory product, staff role
 - Receipt signing and hash-chain code is **not verified**. The receipt hash examples in the supplied ZIMRA v7.2 PDF do not reproduce the printed outputs, the QR examples do not provide the device-signature inputs needed to derive QR data, and the fiscal-day counter sort rule conflicts with its worked example.
 - Do not transmit generated receipts or fiscal-day reports to FDMS until ZIMRA provides corrected, reproducible vectors and the implementation passes the ZIMRA test environment.
 - End-to-end testing also requires ZIMRA test access, an activated test device, and ZIMRA's registered `DeviceModelName` and `DeviceModelVersionNo`.
-- Google OAuth through Auth.js and the Next.js BFF are implemented. Production Google credentials and deployed secrets remain deployment configuration. MVP provisioning is operator-assisted with one Google account per business; whether more than one human user per business is needed, production hosting, database host, and the secrets manager remain decisions to confirm.
+- Email/password dashboard authentication and the Next.js BFF are implemented. Deployed session/BFF secrets remain deployment configuration. MVP provisioning is operator-assisted with one login account per business; whether more than one human user per business is needed, production hosting, database host, and the secrets manager remain decisions to confirm.
 
 The ZIMRA, hosting, and customer-discovery questions remain open while the mock-data frontend is built. They must not be hidden by mock screens or treated as resolved. Do not use a simulator or a unit test as a substitute for ZIMRA acceptance.
 
@@ -242,17 +242,18 @@ generation is provided by an internal reconciler for stored blocked devices,
 failed fiscal-day closes, and accepted Red/Grey receipts. Periodic scheduling
 and outbound delivery remain separate operational work.
 
-**Progress (6 December 2026):** The approved dashboard now has a typed
+**Progress (14 December 2026):** The approved dashboard now has a typed
 server-side client and a live/demo provider boundary. Live mode loads the
 business profile, devices, receipts, fiscal-day summaries, and alerts through
-Next.js BFF route handlers, and supports alert acknowledge/resolve. Signed-in
-identity is Google OAuth through Auth.js; the BFF mints a 60-second service JWT
-that FastAPI verifies before resolving the Google subject to a business. Account
-linking is operator-assisted through a CLI, with unique constraints enforcing
-one Google account per business. Live mode does not fall back to mock data, and
-receipt creation, device onboarding, fiscal-day actions, and settings remain
-local-demo-only. See `DASHBOARD_AUTH.md`. Production deployment, key rotation,
-and the remaining management/action APIs are still pending.
+Next.js BFF route handlers, and supports alert acknowledge/resolve, API-key
+management, and queue-only receipt intake. Signed-in identity is email/password
+credentials verified by FastAPI; the BFF mints a 60-second service JWT that
+FastAPI verifies before resolving the account subject to a business. Account
+provisioning is operator-assisted through a CLI, with unique constraints
+enforcing one account per business. Live mode does not fall back to mock data,
+and device onboarding and fiscal-day actions remain local-demo-only. See
+`DASHBOARD_AUTH.md`. Production deployment, key rotation, verified non-zero tax
+calculation, and the remaining management/action APIs are still pending.
 
 **Work**
 

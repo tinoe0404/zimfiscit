@@ -17,7 +17,7 @@ export default function BusinessesPage() {
         description={
           mode === "local-demo"
             ? "Taxpayer details and fiscal devices for this account."
-            : "Business details associated with the signed-in Google account."
+            : "Business details associated with your signed-in account."
         }
         action={mode === "local-demo" ? (
           <Link className="button button-primary" href="/devices/new">

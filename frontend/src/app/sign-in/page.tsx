@@ -1,15 +1,35 @@
 import { ArrowRight, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { auth, isGoogleAuthConfigured, isLocalDemoMode } from "@/auth";
-import { signInWithGoogle } from "./actions";
+import { getSession } from "@/lib/session";
+import {
+  isDashboardAuthConfigured,
+  isLocalDemoMode,
+} from "@/lib/session-token";
+import { signInWithPassword } from "./actions";
 
 export const dynamic = "force-dynamic";
 
-export default async function SignInPage() {
-  if (isGoogleAuthConfigured) {
-    const session = await auth();
-    if (session?.user) {
+const errorMessages: Record<string, string> = {
+  missing: "Enter your email address and password.",
+  invalid: "The email address or password is incorrect.",
+  unavailable: "Sign-in is temporarily unavailable. Try again shortly.",
+  unconfigured: "Dashboard sign-in is not configured.",
+};
+
+export default async function SignInPage({ searchParams }: PageProps<"/sign-in">) {
+  const params = await searchParams;
+  const errorValue = Array.isArray(params.error)
+    ? params.error[0]
+    : params.error;
+  const error = errorValue
+    ? (errorMessages[errorValue] ?? "Sign-in failed. Try again.")
+    : null;
+  const configured = isDashboardAuthConfigured();
+
+  if (configured) {
+    const session = await getSession();
+    if (session) {
       redirect("/dashboard");
     }
   }
@@ -31,7 +51,7 @@ export default async function SignInPage() {
             Manage fiscal devices, receipts, and fiscal days from one place.
           </p>
 
-          {isLocalDemoMode ? (
+          {isLocalDemoMode() ? (
             <div className="auth-demo-notice">
               <strong>Local demo mode</strong>
               <span>
@@ -42,28 +62,61 @@ export default async function SignInPage() {
                 Open the demo <ArrowRight aria-hidden="true" size={16} />
               </Link>
             </div>
-          ) : isGoogleAuthConfigured ? (
-            <form action={signInWithGoogle}>
-              <button className="auth-google-button" type="submit">
-                <span aria-hidden="true" className="auth-google-mark">
-                  G
-                </span>
-                Continue with Google
+          ) : configured ? (
+            <form action={signInWithPassword} className="auth-form">
+              <label className="auth-field">
+                Email address
+                <input
+                  autoComplete="email"
+                  name="email"
+                  placeholder="you@example.com"
+                  required
+                  type="email"
+                />
+              </label>
+              <label className="auth-field">
+                Password
+                <input
+                  autoComplete="current-password"
+                  minLength={12}
+                  name="password"
+                  required
+                  type="password"
+                />
+              </label>
+              {error ? (
+                <p className="auth-error" role="alert">
+                  {error}
+                </p>
+              ) : null}
+              <button className="auth-submit" type="submit">
+                Sign in
               </button>
             </form>
           ) : (
             <div className="auth-setup-notice" role="status">
-              <strong>Google sign-in is not configured</strong>
+              <strong>Dashboard sign-in is not configured</strong>
               <span>
-                Set AUTH_SECRET, AUTH_GOOGLE_ID, and AUTH_GOOGLE_SECRET in
-                frontend/.env.local to enable sign-in.
+                Set DASHBOARD_SESSION_SECRET, BACKEND_API_URL, and
+                DASHBOARD_BFF_SECRET in frontend/.env.local to enable sign-in.
               </span>
             </div>
           )}
 
           <p className="auth-footnote">
-            Only sign in with an account you control. Business access will be
-            linked to a verified account during onboarding.
+            {configured ? (
+              <>
+                New here?{" "}
+                <Link className="text-link" href="/sign-up">
+                  Create a business account
+                </Link>
+              </>
+            ) : (
+              <>
+                Only sign in with an account issued by your fiscal operator.
+                Business access is linked to your account during onboarding.
+              </>
+            )}
           </p>
         </div>
 

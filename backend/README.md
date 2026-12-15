@@ -46,23 +46,26 @@ DATABASE_URL=sqlite:///:memory: alembic downgrade base
 For a local development server after setting `APP_ENV`, `DATABASE_URL`, and
 `LOG_LEVEL`, use `uvicorn zimfiscit.app:create_app_from_env --factory`.
 
-Dashboard live mode is protected by a Next.js BFF. Set
-`DASHBOARD_BFF_SECRET` to the same value used by the frontend; it must contain
-at least 32 bytes. The BFF mints a short-lived HS256 JWT, and the API resolves
-its subject through `accounts.google_subject` to the account's business. A
-missing or unlinked account receives `401`. The secret is server-only and must
-never be sent to the browser. See
-[`docs/DASHBOARD_AUTH.md`](../docs/DASHBOARD_AUTH.md).
+Dashboard live mode is protected by a Next.js BFF and a dashboard session.
+Set `DASHBOARD_BFF_SECRET` to the same value used by the frontend; it must
+contain at least 32 bytes. The BFF signs a short-lived HS256 JWT, and the API
+resolves its subject (`accounts.id`) to the account's business. The login
+endpoint `POST /api/v1/dashboard-auth/login` verifies email/password credentials
+and requires the same `X-Dashboard-BFF-Secret` header. A missing or unknown
+account receives `401`. The secret is server-only and must never be sent to the
+browser. See [`docs/DASHBOARD_AUTH.md`](../docs/DASHBOARD_AUTH.md).
 
 Provision a dashboard account after the `businesses` row exists:
 
 ```bash
-zimfiscit-link-account --google-subject '<google-sub>' --tin 1234567890
-zimfiscit-link-account --google-subject '<google-sub>' --unlink
+zimfiscit-account --email owner@example.com --tin 1234567890
+zimfiscit-account --email owner@example.com --reset-password
+zimfiscit-account --email owner@example.com --unlink
 ```
 
-The command is idempotent and refuses conflicting links. Business and Google
-accounts are one-to-one in the MVP; there is no self-service sign-up.
+The create command prompts for the password twice (minimum 12 characters).
+Accounts are one-to-one with businesses in the MVP; there is no self-service
+sign-up.
 
 Run alert reconciliation as a separate process alongside the API:
 

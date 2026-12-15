@@ -1,11 +1,11 @@
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import { DashboardApiError, getFiscalDayPage } from "@/lib/dashboard-api";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
 export async function GET(request: Request) {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       {
         code: "AUTHENTICATION_REQUIRED",
@@ -33,7 +33,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const page = await getFiscalDayPage(session.user.id, { cursor, limit });
+    const page = await getFiscalDayPage(session.subject, { cursor, limit });
     return Response.json(page, { headers: NO_STORE });
   } catch (error) {
     if (!(error instanceof DashboardApiError)) throw error;

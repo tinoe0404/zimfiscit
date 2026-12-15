@@ -46,7 +46,7 @@ The dashboard with live read integration and local demo mode is already built. E
 
 These are implementation defaults for the first build; change them only if ZIMRA or infrastructure testing requires it:
 
-- Google OAuth through Auth.js (NextAuth) for dashboard sign-in; browser-to-API requests use a session-checking Next.js BFF that mints a short-lived service JWT. OAuth credentials, `AUTH_SECRET`, and the shared `DASHBOARD_BFF_SECRET` are environment-only. Account linking is operator-assisted with one Google account per business in the MVP.
+- Email/password accounts verified by FastAPI for dashboard sign-in; browser-to-API requests use a session-checking Next.js BFF that mints a short-lived service JWT. `DASHBOARD_SESSION_SECRET` and the shared `DASHBOARD_BFF_SECRET` are environment-only, and passwords are stored hashed. Account creation is operator-assisted with one login account per business in the MVP.
 - Python/FastAPI plus SQLAlchemy/Alembic.
 - Postgres/Neon with the worker using the direct database connection.
 - ECDSA P-256 for new device keys.

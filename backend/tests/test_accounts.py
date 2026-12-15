@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -5,8 +6,16 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from zimfiscit.accounts import AccountLinkError, AccountService
+from zimfiscit.accounts import (
+    MAX_FAILED_ATTEMPTS,
+    AccountLinkError,
+    AccountService,
+)
 from zimfiscit.models import Account, Base, Business
+from zimfiscit.passwords import verify_password
+
+PASSWORD = "correct horse battery staple"
+WRONG_PASSWORD = "incorrect horse battery staple"
 
 
 def _setup() -> tuple[sessionmaker[Session], Business, Business]:
@@ -32,76 +41,180 @@ def _setup() -> tuple[sessionmaker[Session], Business, Business]:
         )
 
 
-def test_link_creates_a_google_subject_to_business_mapping() -> None:
+def test_create_stores_hashed_password_and_business_mapping() -> None:
     sessions, business, _ = _setup()
 
-    linked = AccountService(sessions).link(
-        google_subject="google-123",
+    linked = AccountService(sessions).create(
+        email="Owner@Example.com",
+        password=PASSWORD,
         business_id=business.id,
     )
 
     with sessions() as session:
         account = session.scalar(
-            select(Account).where(Account.google_subject == "google-123")
+            select(Account).where(Account.email == "owner@example.com")
         )
     assert account is not None
     assert linked.id == account.id
+    assert linked.email == "owner@example.com"
     assert linked.business_id == business.id
+    assert account.password_hash is not None
+    assert account.password_hash != PASSWORD
+    assert verify_password(PASSWORD, account.password_hash)
 
 
-def test_link_is_idempotent_for_the_same_mapping() -> None:
+def test_create_rejects_duplicate_email() -> None:
+    sessions, business, other_business = _setup()
+    service = AccountService(sessions)
+    service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
+
+    with pytest.raises(AccountLinkError):
+        service.create(
+            email="owner@example.com",
+            password=PASSWORD,
+            business_id=other_business.id,
+        )
+
+
+def test_create_rejects_second_account_for_the_same_business() -> None:
     sessions, business, _ = _setup()
     service = AccountService(sessions)
+    service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
 
-    first = service.link(google_subject="google-123", business_id=business.id)
-    second = service.link(google_subject="google-123", business_id=business.id)
+    with pytest.raises(AccountLinkError):
+        service.create(
+            email="second@example.com",
+            password=PASSWORD,
+            business_id=business.id,
+        )
 
-    assert first == second
 
-
-def test_link_rejects_unknown_business() -> None:
+def test_create_rejects_unknown_business() -> None:
     sessions, _, _ = _setup()
 
     with pytest.raises(AccountLinkError):
-        AccountService(sessions).link(
-            google_subject="google-123",
+        AccountService(sessions).create(
+            email="owner@example.com",
+            password=PASSWORD,
             business_id=uuid4(),
         )
 
 
-def test_link_rejects_subject_already_linked_to_another_business() -> None:
-    sessions, business, other_business = _setup()
-    service = AccountService(sessions)
-    service.link(google_subject="google-123", business_id=business.id)
-
-    with pytest.raises(AccountLinkError):
-        service.link(google_subject="google-123", business_id=other_business.id)
-
-
-def test_link_rejects_a_second_subject_for_the_same_business() -> None:
-    sessions, business, _ = _setup()
-    service = AccountService(sessions)
-    service.link(google_subject="google-123", business_id=business.id)
-
-    with pytest.raises(AccountLinkError):
-        service.link(google_subject="google-456", business_id=business.id)
-
-
-def test_unlink_removes_the_mapping() -> None:
-    sessions, business, _ = _setup()
-    service = AccountService(sessions)
-    service.link(google_subject="google-123", business_id=business.id)
-
-    assert service.unlink(google_subject="google-123") is True
-    assert service.unlink(google_subject="google-123") is False
-
-
-@pytest.mark.parametrize("subject", ["", "   ", "s" * 256])
-def test_link_rejects_invalid_google_subjects(subject: str) -> None:
+@pytest.mark.parametrize(
+    "email",
+    ["", "   ", "no-at-sign", "@example.com", "owner@localhost", "a" * 321 + "@x.com"],
+)
+def test_create_rejects_invalid_emails(email: str) -> None:
     sessions, business, _ = _setup()
 
     with pytest.raises(AccountLinkError):
-        AccountService(sessions).link(
-            google_subject=subject,
+        AccountService(sessions).create(
+            email=email,
+            password=PASSWORD,
             business_id=business.id,
         )
+
+
+def test_create_rejects_short_passwords() -> None:
+    sessions, business, _ = _setup()
+
+    with pytest.raises(AccountLinkError):
+        AccountService(sessions).create(
+            email="owner@example.com",
+            password="too-short",
+            business_id=business.id,
+        )
+
+
+def test_authenticate_accepts_correct_credentials() -> None:
+    sessions, business, _ = _setup()
+    service = AccountService(sessions)
+    created = service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
+
+    authenticated = service.authenticate(email=" OWNER@example.com ", password=PASSWORD)
+
+    assert authenticated == created
+
+
+@pytest.mark.parametrize(
+    ("email", "password"),
+    [
+        ("owner@example.com", WRONG_PASSWORD),
+        ("unknown@example.com", PASSWORD),
+        ("not-an-email", PASSWORD),
+    ],
+)
+def test_authenticate_rejects_invalid_credentials(email: str, password: str) -> None:
+    sessions, business, _ = _setup()
+    service = AccountService(sessions)
+    service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
+
+    assert service.authenticate(email=email, password=password) is None
+
+
+def test_authenticate_locks_after_repeated_failures() -> None:
+    sessions, business, _ = _setup()
+    service = AccountService(sessions)
+    service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
+
+    for _ in range(MAX_FAILED_ATTEMPTS):
+        assert (
+            service.authenticate(email="owner@example.com", password=WRONG_PASSWORD)
+            is None
+        )
+
+    assert service.authenticate(email="owner@example.com", password=PASSWORD) is None
+
+    with sessions.begin() as session:
+        account = session.scalar(
+            select(Account).where(Account.email == "owner@example.com")
+        )
+        assert account is not None
+        account.locked_until = datetime.now(UTC) - timedelta(seconds=1)
+
+    assert (
+        service.authenticate(email="owner@example.com", password=PASSWORD) is not None
+    )
+
+
+def test_set_password_replaces_the_hash_and_clears_lockout() -> None:
+    sessions, business, _ = _setup()
+    service = AccountService(sessions)
+    service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
+    for _ in range(MAX_FAILED_ATTEMPTS):
+        service.authenticate(email="owner@example.com", password=WRONG_PASSWORD)
+
+    assert service.set_password(
+        email="owner@example.com", password="a new secure password"
+    )
+
+    assert (
+        service.authenticate(
+            email="owner@example.com", password="a new secure password"
+        )
+        is not None
+    )
+    assert service.authenticate(email="owner@example.com", password=PASSWORD) is None
+
+
+def test_delete_removes_the_account() -> None:
+    sessions, business, _ = _setup()
+    service = AccountService(sessions)
+    service.create(
+        email="owner@example.com", password=PASSWORD, business_id=business.id
+    )
+
+    assert service.delete(email=" OWNER@example.com ") is True
+    assert service.delete(email="owner@example.com") is False

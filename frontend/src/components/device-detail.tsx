@@ -256,6 +256,11 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
           </div>
           {mode === "local-demo" ? (
             <DemoStatusNote />
+          ) : device.status === "Pending" ? (
+            <div className="inline-hint">
+              Not registered with ZIMRA. Local metadata only — registration,
+              certificates, and FDMS sync are not yet implemented.
+            </div>
           ) : (
             <div className="inline-hint">
               Stored status and ping timestamps do not indicate a live connection.

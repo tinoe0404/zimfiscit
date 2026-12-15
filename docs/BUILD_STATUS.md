@@ -1,10 +1,11 @@
 # Build status
 
-Last reviewed: 6 December 2026
+Last reviewed: 14 December 2026
 
 This is the living snapshot of what is built and what remains for the fiscal
 gateway MVP. The [end-to-end implementation plan](./END_TO_END_IMPLEMENTATION_PLAN.md)
-contains the full requirements, design constraints, and exit gates.
+contains the full requirements, design constraints, and exit gates. For exact
+setup commands and the smoke-test checklist, see [HANDOFF.md](./HANDOFF.md).
 
 ## Current state
 
@@ -19,20 +20,20 @@ unimplemented.
 
 - **Product and dashboard UI:** One-business-per-account dashboard walkthrough is
   approved. The UI covers business, devices, receipts, fiscal days, and alerts.
-- **Dashboard authentication and live reads:** Google OAuth through Auth.js,
-  a server-side Next.js BFF, a short-lived service JWT for FastAPI, and
-  server-side Google-subject-to-business resolution. Live mode loads the
-  business profile, devices, receipts, fiscal-day summaries, and alerts, and
-  supports alert acknowledge/resolve. Receipt and device detail screens fetch
-  individual records through the BFF, including QR data, normalized lines,
-  taxes, payments, and FDMS metadata, and device activity is scoped with the
-  `device_id` receipt filter. Receipts, fiscal days, and alerts support cursor
-  pagination beyond the first 100 records. Business API keys never reach the
-  browser. Dashboard settings can list/create/revoke business or device-scoped
-  API keys through the BFF; the plaintext token is shown once. Receipt
-  creation, device onboarding, and fiscal-day actions remain local-demo-only.
-  Account linking is operator-assisted with a CLI. See
-  [DASHBOARD_AUTH.md](./DASHBOARD_AUTH.md).
+- **Dashboard authentication and live reads:** email/password sign-in verified
+  by FastAPI, a server-side Next.js BFF, a short-lived service JWT for FastAPI,
+  and server-side account-to-business resolution. Live mode loads the business
+  profile, devices, receipts, fiscal-day summaries, and alerts, and supports
+  alert acknowledge/resolve. Receipt and device detail screens fetch individual
+  records through the BFF, including QR data, normalized lines, taxes, payments,
+  and FDMS metadata, and device activity is scoped with the `device_id` receipt
+  filter. Receipts, fiscal days, and alerts support cursor pagination beyond the
+  first 100 records. Business API keys never reach the browser. Dashboard
+  settings can list/create/revoke business or device-scoped API keys through the
+  BFF; the plaintext token is shown once. Live receipt creation is limited to
+  queue-only intake (not signed/submitted to ZIMRA); device onboarding and
+  fiscal-day actions remain local-demo-only. Account provisioning is
+  operator-assisted with a CLI. See [DASHBOARD_AUTH.md](./DASHBOARD_AUTH.md).
 - **Backend foundation and database:** FastAPI app, validated settings,
   structured request logging, SQLAlchemy models, and Alembic migrations.
 - **Receipt core:** Decimal validation, canonical idempotency, transactional
@@ -49,8 +50,8 @@ unimplemented.
   shutdown. Email/webhook delivery is not included.
 - **Tests:** Default backend suite, focused service tests, frontend mapping and
   mock-service tests, and opt-in PostgreSQL migration/concurrency/isolation
-  tests. Latest local run: backend **111 passed, 9 skipped**; frontend
-  **13 passed** in 2 files. PostgreSQL tests were skipped without
+  tests. Latest local run: backend **129 passed, 9 skipped**; frontend
+  **16 passed** in 3 files. PostgreSQL tests were skipped without
   `TEST_DATABASE_URL`.
 
 ## Roadmap status
@@ -58,7 +59,7 @@ unimplemented.
 | Phase | Status | Remaining work |
 | --- | --- | --- |
 | Product, protocol, and access discovery | PARTIAL / BLOCKED | Resolve ZIMRA access and protocol questions; confirm hosting, business-access, security, and operational decisions. |
-| Dashboard, authentication, and BFF | PARTIAL | Live reads, detail fetches, cursor pagination, alert actions, and API-key management are connected; receipt/device/fiscal-day write workflows remain demo-only, and production OAuth/secrets deployment is pending. |
+| Dashboard, authentication, and BFF | PARTIAL | Live reads, detail fetches, cursor pagination, alert actions, API-key management, and queue-only receipt intake are connected; device/fiscal-day write workflows remain demo-only, and production deployment/secrets management is pending. |
 | API contract | BUILT | Keep the contract aligned as remaining workflows are implemented. |
 | Backend foundation and protocol spike | PARTIAL | Foundation exists; signing/hash/QR behavior remains blocked on reproducible ZIMRA vectors. |
 | Data model and migrations | PARTIAL | Core schema and migrations exist; production database setup and release hardening remain. |
@@ -75,8 +76,8 @@ unimplemented.
 ## Next planned work
 
 1. Deploy and verify the dashboard auth/BFF path with a staging PostgreSQL
-   database and a real Google OAuth client; confirm secret custody, rotation,
-   and production HTTPS configuration.
+   database and operator-created email/password accounts; confirm secret
+   custody, rotation, and production HTTPS configuration.
 2. Fill in non-ZIMRA backend gaps: verified non-zero tax calculation rules,
    device lifecycle operations, and fiscal-day workflows. Then connect the
    remaining demo-only dashboard forms (device/fiscal-day).
@@ -93,8 +94,8 @@ unimplemented.
 - Corrected, reproducible ZIMRA receipt and fiscal-day vectors, including
   counter ordering; test access, activation, and registered device model.
 - Production hosting region, Postgres provider, secret/key-management service,
-  and Google OAuth production credentials. Whether more than one human user per
-  business is required.
+  and deployed dashboard session/BFF secrets. Whether more than one human user
+  per business is required.
 - Email provider, webhook scope, retention policy, legal/data-protection
   review, and a design partner.
 

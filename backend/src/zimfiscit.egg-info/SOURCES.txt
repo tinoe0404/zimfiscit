@@ -13,6 +13,7 @@ src/zimfiscit/dashboard_auth.py
 src/zimfiscit/fdms.py
 src/zimfiscit/models.py
 src/zimfiscit/observability.py
+src/zimfiscit/passwords.py
 src/zimfiscit/protocol.py
 src/zimfiscit/receipt_service.py
 src/zimfiscit/receipt_store.py

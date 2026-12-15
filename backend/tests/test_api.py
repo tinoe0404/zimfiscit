@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import zimfiscit.api as api
+from zimfiscit.accounts import AccountService
 from zimfiscit.api_keys import ApiKeyScope, ApiKeyService
 from zimfiscit.app import create_app, create_app_from_env
 from zimfiscit.config import Settings
@@ -62,6 +63,18 @@ async def _post(
             headers={"Authorization": authorization},
             json=body,
         )
+
+
+def _dashboard_account(sessions: sessionmaker[Session], business_id: UUID) -> UUID:
+    with sessions.begin() as session:
+        account = Account(
+            email="dashboard@example.com",
+            password_hash="unused",
+            business_id=business_id,
+        )
+        session.add(account)
+        session.flush()
+        return account.id
 
 
 async def _get_with_lifespan(
@@ -1359,7 +1372,7 @@ def test_business_endpoint_rejects_missing_or_invalid_api_key(
     assert response.json()["code"] == "INVALID_API_KEY"
 
 
-def test_business_endpoint_authenticates_google_subject_through_bff_token() -> None:
+def test_business_endpoint_authenticates_dashboard_account_through_bff_token() -> None:
     sessions, business, _, _, _ = _setup()
     secret = "s" * 32
     settings = Settings.from_env(
@@ -1369,12 +1382,11 @@ def test_business_endpoint_authenticates_google_subject_through_bff_token() -> N
             "DASHBOARD_BFF_SECRET": secret,
         }
     )
-    with sessions.begin() as session:
-        session.add(Account(google_subject="google-user-123", business_id=business.id))
+    account_id = _dashboard_account(sessions, business.id)
 
     token = jwt.encode(
         {
-            "sub": "google-user-123",
+            "sub": str(account_id),
             "token_use": "dashboard_bff",
             "iss": "zimfiscit-dashboard",
             "aud": "zimfiscit-api",
@@ -1401,25 +1413,20 @@ def test_dashboard_bff_token_can_read_each_dashboard_resource() -> None:
             "DASHBOARD_BFF_SECRET": secret,
         }
     )
+    account_id = _dashboard_account(sessions, business.id)
     with sessions.begin() as session:
-        session.add_all(
-            [
-                Account(
-                    google_subject="google-dashboard-user",
-                    business_id=business.id,
-                ),
-                Alert(
-                    device_id=device.id,
-                    type="device_blocked",
-                    severity="Critical",
-                    status="open",
-                ),
-            ]
+        session.add(
+            Alert(
+                device_id=device.id,
+                type="device_blocked",
+                severity="Critical",
+                status="open",
+            )
         )
     now = datetime.now(UTC)
     token = jwt.encode(
         {
-            "sub": "google-dashboard-user",
+            "sub": str(account_id),
             "token_use": "dashboard_bff",
             "iss": "zimfiscit-dashboard",
             "aud": "zimfiscit-api",
@@ -1459,12 +1466,11 @@ def test_business_endpoint_rejects_invalid_bff_tokens() -> None:
             "DASHBOARD_BFF_SECRET": secret,
         }
     )
-    with sessions.begin() as session:
-        session.add(Account(google_subject="google-user-123", business_id=business.id))
+    account_id = _dashboard_account(sessions, business.id)
 
     now = datetime.now(UTC)
     claims = {
-        "sub": "google-user-123",
+        "sub": str(account_id),
         "token_use": "dashboard_bff",
         "iss": "zimfiscit-dashboard",
         "aud": "zimfiscit-api",
@@ -1497,12 +1503,11 @@ def test_business_endpoint_rejects_invalid_bff_tokens() -> None:
 
 def test_business_endpoint_rejects_bff_token_when_secret_is_not_configured() -> None:
     sessions, business, _, _, _ = _setup()
-    with sessions.begin() as session:
-        session.add(Account(google_subject="google-user-123", business_id=business.id))
+    account_id = _dashboard_account(sessions, business.id)
     now = datetime.now(UTC)
     token = jwt.encode(
         {
-            "sub": "google-user-123",
+            "sub": str(account_id),
             "token_use": "dashboard_bff",
             "iss": "zimfiscit-dashboard",
             "aud": "zimfiscit-api",
@@ -1527,7 +1532,7 @@ def test_business_endpoint_rejects_bff_token_when_secret_is_not_configured() -> 
     assert response.json()["code"] == "INVALID_API_KEY"
 
 
-def test_business_endpoint_does_not_authenticate_unlinked_google_subject() -> None:
+def test_business_endpoint_does_not_authenticate_unlinked_dashboard_account() -> None:
     sessions, _, _, _, _ = _setup()
     secret = "s" * 32
     settings = Settings.from_env(
@@ -1539,7 +1544,7 @@ def test_business_endpoint_does_not_authenticate_unlinked_google_subject() -> No
     )
     token = jwt.encode(
         {
-            "sub": "unlinked-google-user",
+            "sub": str(uuid4()),
             "token_use": "dashboard_bff",
             "iss": "zimfiscit-dashboard",
             "aud": "zimfiscit-api",
@@ -1608,12 +1613,11 @@ def test_dashboard_can_manage_api_keys_without_exposing_secrets() -> None:
             "DASHBOARD_BFF_SECRET": secret,
         }
     )
-    with sessions.begin() as session:
-        session.add(Account(google_subject="google-user-123", business_id=business.id))
+    account_id = _dashboard_account(sessions, business.id)
     app = create_app(session_factory=sessions, settings=settings)
     token = jwt.encode(
         {
-            "sub": "google-user-123",
+            "sub": str(account_id),
             "token_use": "dashboard_bff",
             "iss": "zimfiscit-dashboard",
             "aud": "zimfiscit-api",
@@ -1684,12 +1688,11 @@ def test_api_key_management_rejects_api_keys_and_foreign_access() -> None:
             "DASHBOARD_BFF_SECRET": secret,
         }
     )
-    with sessions.begin() as session:
-        session.add(Account(google_subject="google-user-123", business_id=business.id))
+    account_id = _dashboard_account(sessions, business.id)
     app = create_app(session_factory=sessions, settings=settings)
     dashboard_token = jwt.encode(
         {
-            "sub": "google-user-123",
+            "sub": str(account_id),
             "token_use": "dashboard_bff",
             "iss": "zimfiscit-dashboard",
             "aud": "zimfiscit-api",
@@ -1777,3 +1780,396 @@ def test_app_from_environment_connects_the_business_endpoint(
 
     assert response.status_code == 200
     assert response.json()["id"] == str(business_id)
+
+
+def test_dashboard_login_returns_subject_for_valid_credentials() -> None:
+    sessions, business, _, _, _ = _setup()
+    account = AccountService(sessions).create(
+        email="owner@example.com",
+        password="correct horse battery staple",
+        business_id=business.id,
+        name="Owner",
+    )
+    secret = "s" * 32
+    settings = Settings.from_env(
+        {
+            "APP_ENV": "test",
+            "DATABASE_URL": "sqlite:///:memory:",
+            "DASHBOARD_BFF_SECRET": secret,
+        }
+    )
+    app = create_app(settings=settings, session_factory=sessions)
+
+    async def scenario() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            return await client.post(
+                "/api/v1/dashboard-auth/login",
+                headers={"X-Dashboard-BFF-Secret": secret},
+                json={
+                    "email": " Owner@Example.com ",
+                    "password": "correct horse battery staple",
+                },
+            )
+
+    response = asyncio.run(scenario())
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "subject": str(account.id),
+        "email": "owner@example.com",
+        "name": "Owner",
+    }
+
+
+@pytest.mark.parametrize(
+    "credentials",
+    [
+        {"email": "owner@example.com", "password": "wrong password value"},
+        {"email": "nobody@example.com", "password": "correct horse battery staple"},
+    ],
+)
+def test_dashboard_login_rejects_invalid_credentials(
+    credentials: dict[str, str],
+) -> None:
+    sessions, business, _, _, _ = _setup()
+    AccountService(sessions).create(
+        email="owner@example.com",
+        password="correct horse battery staple",
+        business_id=business.id,
+    )
+    secret = "s" * 32
+    settings = Settings.from_env(
+        {
+            "APP_ENV": "test",
+            "DATABASE_URL": "sqlite:///:memory:",
+            "DASHBOARD_BFF_SECRET": secret,
+        }
+    )
+    app = create_app(settings=settings, session_factory=sessions)
+
+    async def scenario() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            return await client.post(
+                "/api/v1/dashboard-auth/login",
+                headers={"X-Dashboard-BFF-Secret": secret},
+                json=credentials,
+            )
+
+    response = asyncio.run(scenario())
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "INVALID_CREDENTIALS"
+
+
+def test_dashboard_login_requires_the_bff_client_secret() -> None:
+    sessions, business, _, _, _ = _setup()
+    AccountService(sessions).create(
+        email="owner@example.com",
+        password="correct horse battery staple",
+        business_id=business.id,
+    )
+    secret = "s" * 32
+    settings = Settings.from_env(
+        {
+            "APP_ENV": "test",
+            "DATABASE_URL": "sqlite:///:memory:",
+            "DASHBOARD_BFF_SECRET": secret,
+        }
+    )
+    app = create_app(settings=settings, session_factory=sessions)
+
+    async def scenario() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            return await client.post(
+                "/api/v1/dashboard-auth/login",
+                json={
+                    "email": "owner@example.com",
+                    "password": "correct horse battery staple",
+                },
+            )
+
+    response = asyncio.run(scenario())
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "INVALID_DASHBOARD_CLIENT"
+
+
+def test_dashboard_login_requires_configured_bff_secret() -> None:
+    sessions, business, _, _, _ = _setup()
+    AccountService(sessions).create(
+        email="owner@example.com",
+        password="correct horse battery staple",
+        business_id=business.id,
+    )
+    settings = Settings.from_env(
+        {"APP_ENV": "test", "DATABASE_URL": "sqlite:///:memory:"}
+    )
+    app = create_app(settings=settings, session_factory=sessions)
+
+    async def scenario() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            return await client.post(
+                "/api/v1/dashboard-auth/login",
+                headers={"X-Dashboard-BFF-Secret": "s" * 32},
+                json={
+                    "email": "owner@example.com",
+                    "password": "correct horse battery staple",
+                },
+            )
+
+    response = asyncio.run(scenario())
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "DASHBOARD_AUTH_NOT_CONFIGURED"
+
+
+def test_business_can_create_and_update_local_device_metadata() -> None:
+    sessions, business, _, _, keys = _setup()
+    business_key = keys.issue(
+        business_id=business.id,
+        name="ERP",
+        scope=ApiKeyScope.BUSINESS,
+    )
+    app = create_app(session_factory=sessions)
+    auth = f"Bearer {business_key.token}"
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            created = await client.post(
+                "/api/v1/devices",
+                headers={"Authorization": auth},
+                json={
+                    "environment": "test",
+                    "zimra_device_id": 20001,
+                    "serial_no": " LOCAL-DEV-1 ",
+                    "model_name": "Server",
+                    "model_version": "v1",
+                    "branch_name": "Borrowdale",
+                    "day_max_hrs": 24,
+                },
+            )
+            assert created.status_code == 201
+            body = created.json()
+            assert body["status"] == "pending"
+            assert body["serial_no"] == "LOCAL-DEV-1"
+            assert body["branch_name"] == "Borrowdale"
+            assert body["day_max_hrs"] == 24
+            assert body["certificate_valid_till"] is None
+            assert body["config_synced_at"] is None
+            assert body["last_ping_at"] is None
+
+            duplicate = await client.post(
+                "/api/v1/devices",
+                headers={"Authorization": auth},
+                json={
+                    "environment": "test",
+                    "zimra_device_id": 20001,
+                    "serial_no": "LOCAL-DEV-2",
+                    "model_name": "Server",
+                    "model_version": "v1",
+                },
+            )
+            assert duplicate.status_code == 409
+            assert duplicate.json()["code"] == "DEVICE_ALREADY_EXISTS"
+
+            updated = await client.patch(
+                f"/api/v1/devices/{body['id']}",
+                headers={"Authorization": auth},
+                json={
+                    "branch_name": "Avondale",
+                    "day_end_notify_hrs": 2,
+                },
+            )
+            assert updated.status_code == 200
+            updated_body = updated.json()
+            assert updated_body["branch_name"] == "Avondale"
+            assert updated_body["day_max_hrs"] == 24
+            assert updated_body["day_end_notify_hrs"] == 2
+            assert updated_body["status"] == "pending"
+
+            forbidden_field = await client.patch(
+                f"/api/v1/devices/{body['id']}",
+                headers={"Authorization": auth},
+                json={"status": "active"},
+            )
+            assert forbidden_field.status_code == 400
+            assert forbidden_field.json()["code"] == "REQUEST_VALIDATION_ERROR"
+
+    asyncio.run(scenario())
+
+
+def test_device_mutations_reject_device_scope_and_other_businesses() -> None:
+    sessions, business, other_business, device, keys = _setup()
+    device_key = keys.issue(
+        business_id=business.id,
+        name="POS",
+        scope=ApiKeyScope.DEVICE,
+        device_id=device.id,
+    )
+    other_key = keys.issue(
+        business_id=other_business.id,
+        name="Other ERP",
+        scope=ApiKeyScope.BUSINESS,
+    )
+    app = create_app(session_factory=sessions)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            create_denied = await client.post(
+                "/api/v1/devices",
+                headers={"Authorization": f"Bearer {device_key.token}"},
+                json={
+                    "zimra_device_id": 20002,
+                    "serial_no": "DENIED-1",
+                    "model_name": "Server",
+                    "model_version": "v1",
+                },
+            )
+            assert create_denied.status_code == 403
+            assert create_denied.json()["code"] == "BUSINESS_SCOPE_REQUIRED"
+
+            update_denied = await client.patch(
+                f"/api/v1/devices/{device.id}",
+                headers={"Authorization": f"Bearer {device_key.token}"},
+                json={"branch_name": "Nope"},
+            )
+            assert update_denied.status_code == 403
+            assert update_denied.json()["code"] == "BUSINESS_SCOPE_REQUIRED"
+
+            wrong_business = await client.patch(
+                f"/api/v1/devices/{device.id}",
+                headers={"Authorization": f"Bearer {other_key.token}"},
+                json={"branch_name": "Hijack"},
+            )
+            assert wrong_business.status_code == 404
+            assert wrong_business.json()["code"] == "DEVICE_NOT_FOUND"
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_signup_creates_account_and_business_and_rejects_conflicts() -> None:
+    sessions, _, _, _, _ = _setup()
+    secret = "s" * 32
+    settings = Settings.from_env(
+        {
+            "APP_ENV": "test",
+            "DATABASE_URL": "sqlite:///:memory:",
+            "DASHBOARD_BFF_SECRET": secret,
+        }
+    )
+    app = create_app(settings=settings, session_factory=sessions)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            created = await client.post(
+                "/api/v1/dashboard-auth/signup",
+                headers={"X-Dashboard-BFF-Secret": secret},
+                json={
+                    "email": " NewUser@Example.com ",
+                    "password": "correct horse battery staple",
+                    "name": "New Owner",
+                    "business_name": "Harare Retail",
+                    "tin": "9988776655",
+                    "vat_number": "112233445",
+                },
+            )
+            assert created.status_code == 201
+            created_body = created.json()
+            assert created_body["email"] == "newuser@example.com"
+            assert created_body["name"] == "New Owner"
+            subject = created_body["subject"]
+
+            bff_token = jwt.encode(
+                {
+                    "sub": subject,
+                    "token_use": "dashboard_bff",
+                    "iss": "zimfiscit-dashboard",
+                    "aud": "zimfiscit-api",
+                    "iat": datetime.now(UTC),
+                    "exp": datetime.now(UTC) + timedelta(minutes=1),
+                },
+                secret,
+                algorithm="HS256",
+            )
+            biz = await client.get(
+                "/api/v1/business",
+                headers={"Authorization": f"Bearer {bff_token}"},
+            )
+            assert biz.status_code == 200
+            assert biz.json()["name"] == "Harare Retail"
+            assert biz.json()["tin"] == "9988776655"
+            assert biz.json()["vat_number"] == "112233445"
+
+            dup_email = await client.post(
+                "/api/v1/dashboard-auth/signup",
+                headers={"X-Dashboard-BFF-Secret": secret},
+                json={
+                    "email": "newuser@example.com",
+                    "password": "correct horse battery staple",
+                    "business_name": "Other Biz",
+                    "tin": "1111222233",
+                },
+            )
+            assert dup_email.status_code == 409
+            assert dup_email.json()["code"] == "ACCOUNT_OR_BUSINESS_EXISTS"
+
+            dup_tin = await client.post(
+                "/api/v1/dashboard-auth/signup",
+                headers={"X-Dashboard-BFF-Secret": secret},
+                json={
+                    "email": "other@example.com",
+                    "password": "correct horse battery staple",
+                    "business_name": "Other Biz",
+                    "tin": "9988776655",
+                },
+            )
+            assert dup_tin.status_code == 409
+            assert dup_tin.json()["code"] == "ACCOUNT_OR_BUSINESS_EXISTS"
+
+            bad_tin = await client.post(
+                "/api/v1/dashboard-auth/signup",
+                headers={"X-Dashboard-BFF-Secret": secret},
+                json={
+                    "email": "badtin@example.com",
+                    "password": "correct horse battery staple",
+                    "business_name": "Bad TIN Biz",
+                    "tin": "12345abcde",
+                },
+            )
+            assert bad_tin.status_code == 422
+            assert bad_tin.json()["code"] == "INVALID_SIGNUP_REQUEST"
+
+            no_secret = await client.post(
+                "/api/v1/dashboard-auth/signup",
+                json={
+                    "email": "nosecret@example.com",
+                    "password": "correct horse battery staple",
+                    "business_name": "No Secret Biz",
+                    "tin": "2233445566",
+                },
+            )
+            assert no_secret.status_code == 401
+            assert no_secret.json()["code"] == "INVALID_DASHBOARD_CLIENT"
+
+    asyncio.run(scenario())

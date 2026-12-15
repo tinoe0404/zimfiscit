@@ -45,16 +45,20 @@ append-only: audit_log, zimra_calls
 | last_used_at, revoked_at | timestamptz | |
 
 ### accounts
-Human identity is authenticated with Google OAuth through Auth.js (NextAuth). This table persists the Google subject (`sub`) to business mapping server-side. The Next.js BFF mints a short-lived service JWT and FastAPI resolves its subject here; neither service trusts a caller-supplied business ID.
+Human identity is authenticated with email/password credentials verified by FastAPI. This table persists the login account and its password hash. The Next.js BFF mints a short-lived service JWT whose subject is `accounts.id`; FastAPI resolves its subject here. Neither service trusts a caller-supplied business ID.
 
 | Column | Type | Notes |
 | --- | --- | --- |
 | id | uuid PK | |
-| google_subject | text | Google `sub`, 1 to 255 characters |
+| email | text | normalized lowercase, up to 320 characters |
+| password_hash | text null | salted scrypt hash; null for legacy rows until a password is set |
+| name | text null | display name |
 | business_id | uuid FK | `ON DELETE RESTRICT` |
+| failed_login_attempts | integer | consecutive failures; resets on success |
+| locked_until | timestamptz null | temporary lockout after repeated failures |
 | created_at | timestamptz | |
 
-Unique: `google_subject` and `business_id`, enforcing one Google account per business and one business per Google account in the MVP. Provisioning is operator-assisted through the `zimfiscit-link-account` command; there is no public sign-up. Multiple human users or staff roles per business are not modeled yet. See `DASHBOARD_AUTH.md`.
+Unique: `email` and `business_id`, enforcing one login account per business and one business per login account in the MVP. Provisioning is operator-assisted through the `zimfiscit-account` command; there is no public sign-up. Multiple human users or staff roles per business are not modeled yet. See `DASHBOARD_AUTH.md`.
 
 ### businesses
 The taxpayer and tenant behind one or more devices. A business account holder owns this record; POS/ERP providers are integration clients, not tenants.

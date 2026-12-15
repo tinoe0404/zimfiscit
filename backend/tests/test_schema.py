@@ -51,7 +51,7 @@ def test_business_taxpayer_is_unique_across_accounts() -> None:
             session.flush()
 
 
-def test_google_subject_maps_to_one_business() -> None:
+def test_email_maps_to_one_business() -> None:
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
 
@@ -62,11 +62,11 @@ def test_google_subject_maps_to_one_business() -> None:
         session.add_all(
             [
                 Account(
-                    google_subject="google-1",
+                    email="owner@example.com",
                     business_id=business.id,
                 ),
                 Account(
-                    google_subject="google-1",
+                    email="owner@example.com",
                     business_id=business.id,
                 ),
             ]

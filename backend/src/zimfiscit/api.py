@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -20,8 +21,14 @@ from pydantic import (
     StrictStr,
 )
 from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+from zimfiscit.accounts import (
+    AccountConflictError,
+    AccountLinkError,
+    AccountService,
+)
 from zimfiscit.api_keys import ApiKeyPrincipal, ApiKeyRecord, ApiKeyScope, ApiKeyService
 from zimfiscit.config import Settings
 from zimfiscit.dashboard_auth import authenticate_dashboard_token
@@ -70,6 +77,11 @@ class DeviceStatus(StrEnum):
     ACTIVE = "active"
     BLOCKED = "blocked"
     ERROR = "error"
+
+
+class DeviceEnvironment(StrEnum):
+    TEST = "test"
+    PRODUCTION = "production"
 
 
 class ReceiptStatus(StrEnum):
@@ -130,6 +142,30 @@ class ApiKeyCreateRequest(BaseModel):
     device_id: UUID | None = None
 
 
+class DashboardLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: StrictStr = Field(min_length=3, max_length=320)
+    password: StrictStr = Field(min_length=1, max_length=1024)
+
+
+class DashboardSignupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: StrictStr = Field(min_length=3, max_length=320)
+    password: StrictStr = Field(min_length=12, max_length=1024)
+    name: StrictStr | None = Field(default=None, max_length=200)
+    business_name: StrictStr = Field(min_length=1, max_length=200)
+    tin: StrictStr = Field(min_length=10, max_length=10)
+    vat_number: StrictStr | None = Field(default=None, max_length=9)
+
+
+class DashboardLoginResponse(BaseModel):
+    subject: str
+    email: str
+    name: str | None
+
+
 class DeviceResponse(BaseModel):
     id: UUID
     environment: str
@@ -147,6 +183,36 @@ class DeviceResponse(BaseModel):
     certificate_valid_till: date | None
     last_ping_at: datetime | None
     config_synced_at: datetime | None
+
+
+class DeviceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: DeviceEnvironment = DeviceEnvironment.TEST
+    zimra_device_id: StrictInt = Field(gt=0)
+    serial_no: StrictStr = Field(min_length=1, max_length=20)
+    model_name: StrictStr = Field(min_length=1, max_length=100)
+    model_version: StrictStr = Field(min_length=1, max_length=50)
+    branch_name: StrictStr | None = Field(default=None, max_length=200)
+    branch_address: dict[str, object] | None = None
+    branch_contacts: dict[str, object] | None = None
+    operating_mode: StrictStr | None = Field(default=None, max_length=20)
+    day_max_hrs: StrictInt | None = Field(default=None, ge=1, le=168)
+    day_end_notify_hrs: StrictInt | None = Field(default=None, ge=1, le=168)
+
+
+class DeviceUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    serial_no: StrictStr | None = Field(default=None, min_length=1, max_length=20)
+    model_name: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    model_version: StrictStr | None = Field(default=None, min_length=1, max_length=50)
+    branch_name: StrictStr | None = Field(default=None, max_length=200)
+    branch_address: dict[str, object] | None = None
+    branch_contacts: dict[str, object] | None = None
+    operating_mode: StrictStr | None = Field(default=None, max_length=20)
+    day_max_hrs: StrictInt | None = Field(default=None, ge=1, le=168)
+    day_end_notify_hrs: StrictInt | None = Field(default=None, ge=1, le=168)
 
 
 class FiscalDaySummaryResponse(BaseModel):
@@ -862,6 +928,103 @@ def _unauthorized() -> ApiError:
     )
 
 
+_DASHBOARD_CLIENT_HEADER = "x-dashboard-bff-secret"
+
+
+def _require_dashboard_bff_secret(request: Request) -> None:
+    settings = getattr(request.app.state, "settings", None)
+    dashboard_secret = (
+        settings.dashboard_bff_secret if isinstance(settings, Settings) else None
+    )
+    if dashboard_secret is None:
+        raise ApiError(
+            status_code=503,
+            code="DASHBOARD_AUTH_NOT_CONFIGURED",
+            title="Sign-in is not configured",
+            detail="Dashboard authentication is not configured.",
+        )
+
+    provided = request.headers.get(_DASHBOARD_CLIENT_HEADER, "")
+    if not hmac.compare_digest(
+        provided.encode("utf-8"), dashboard_secret.encode("utf-8")
+    ):
+        raise ApiError(
+            status_code=401,
+            code="INVALID_DASHBOARD_CLIENT",
+            title="Authentication required",
+            detail="The dashboard client could not be verified.",
+        )
+
+
+@router.post("/dashboard-auth/login", response_model=DashboardLoginResponse)
+def dashboard_login(
+    body: DashboardLoginRequest,
+    request: Request,
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> DashboardLoginResponse:
+    _require_dashboard_bff_secret(request)
+
+    account = AccountService(sessions).authenticate(
+        email=body.email,
+        password=body.password,
+    )
+    if account is None:
+        raise ApiError(
+            status_code=401,
+            code="INVALID_CREDENTIALS",
+            title="Sign-in failed",
+            detail="The email address or password is incorrect.",
+        )
+    return DashboardLoginResponse(
+        subject=str(account.id),
+        email=account.email,
+        name=account.name,
+    )
+
+
+@router.post(
+    "/dashboard-auth/signup",
+    status_code=201,
+    response_model=DashboardLoginResponse,
+)
+def dashboard_signup(
+    body: DashboardSignupRequest,
+    request: Request,
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> DashboardLoginResponse:
+    _require_dashboard_bff_secret(request)
+
+    try:
+        account = AccountService(sessions).signup_with_business(
+            email=body.email,
+            password=body.password,
+            name=body.name,
+            business_name=body.business_name,
+            tin=body.tin,
+            vat_number=body.vat_number,
+        )
+    except AccountConflictError as error:
+        raise ApiError(
+            status_code=409,
+            code="ACCOUNT_OR_BUSINESS_EXISTS",
+            title="Account could not be created",
+            detail=str(error),
+        ) from error
+    except AccountLinkError as error:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_SIGNUP_REQUEST",
+            title="Sign-up request is invalid",
+            detail=str(error),
+        ) from error
+
+    return DashboardLoginResponse(
+        subject=str(account.id),
+        email=account.email,
+        name=account.name,
+    )
+
+
 def require_dashboard_principal(
     principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
 ) -> ApiKeyPrincipal:
@@ -1088,6 +1251,151 @@ def list_devices(
             statement.order_by(Device.created_at.desc(), Device.id)
         ).all()
         return [_device_response(device) for device in devices]
+
+
+def _require_business_scope(principal: ApiKeyPrincipal) -> None:
+    if principal.device_id is not None:
+        raise ApiError(
+            status_code=403,
+            code="BUSINESS_SCOPE_REQUIRED",
+            title="Business scope required",
+            detail=(
+                "Managing devices requires a business-scoped API key "
+                "or dashboard session."
+            ),
+        )
+
+
+def _clean_required_text(value: str, field: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_DEVICE_REQUEST",
+            title="Device request is invalid",
+            detail=f"{field} must not be blank.",
+            field=field,
+        )
+    return cleaned
+
+
+def _clean_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+@router.post("/devices", status_code=201, response_model=DeviceResponse)
+def create_device(
+    body: DeviceCreateRequest,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> DeviceResponse:
+    _require_business_scope(principal)
+    serial_no = _clean_required_text(body.serial_no, "serial_no")
+    model_name = _clean_required_text(body.model_name, "model_name")
+    model_version = _clean_required_text(body.model_version, "model_version")
+    device = Device(
+        business_id=principal.business_id,
+        environment=body.environment.value,
+        zimra_device_id=body.zimra_device_id,
+        serial_no=serial_no,
+        model_name=model_name,
+        model_version=model_version,
+        status=DeviceStatus.PENDING.value,
+        branch_name=_clean_optional_text(body.branch_name),
+        branch_address=body.branch_address,
+        branch_contacts=body.branch_contacts,
+        operating_mode=_clean_optional_text(body.operating_mode),
+        day_max_hrs=body.day_max_hrs,
+        day_end_notify_hrs=body.day_end_notify_hrs,
+    )
+    with sessions() as session:
+        session.add(device)
+        try:
+            session.commit()
+        except IntegrityError as error:
+            session.rollback()
+            raise ApiError(
+                status_code=409,
+                code="DEVICE_ALREADY_EXISTS",
+                title="Device already exists",
+                detail=(
+                    "A device with this environment and FDMS device ID already exists."
+                ),
+            ) from error
+        session.refresh(device)
+        return _device_response(device)
+
+
+@router.patch("/devices/{device_id}", response_model=DeviceResponse)
+def update_device(
+    device_id: UUID,
+    body: DeviceUpdateRequest,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> DeviceResponse:
+    _require_business_scope(principal)
+    fields = body.model_fields_set
+    with sessions() as session:
+        device = session.scalar(
+            select(Device).where(
+                Device.id == device_id,
+                Device.business_id == principal.business_id,
+            )
+        )
+        if device is None:
+            raise _device_not_found()
+
+        if "serial_no" in fields:
+            if body.serial_no is None:
+                raise ApiError(
+                    status_code=422,
+                    code="INVALID_DEVICE_REQUEST",
+                    title="Device request is invalid",
+                    detail="serial_no must not be null.",
+                    field="serial_no",
+                )
+            device.serial_no = _clean_required_text(body.serial_no, "serial_no")
+        if "model_name" in fields:
+            if body.model_name is None:
+                raise ApiError(
+                    status_code=422,
+                    code="INVALID_DEVICE_REQUEST",
+                    title="Device request is invalid",
+                    detail="model_name must not be null.",
+                    field="model_name",
+                )
+            device.model_name = _clean_required_text(body.model_name, "model_name")
+        if "model_version" in fields:
+            if body.model_version is None:
+                raise ApiError(
+                    status_code=422,
+                    code="INVALID_DEVICE_REQUEST",
+                    title="Device request is invalid",
+                    detail="model_version must not be null.",
+                    field="model_version",
+                )
+            device.model_version = _clean_required_text(
+                body.model_version, "model_version"
+            )
+        if "branch_name" in fields:
+            device.branch_name = _clean_optional_text(body.branch_name)
+        if "branch_address" in fields:
+            device.branch_address = body.branch_address
+        if "branch_contacts" in fields:
+            device.branch_contacts = body.branch_contacts
+        if "operating_mode" in fields:
+            device.operating_mode = _clean_optional_text(body.operating_mode)
+        if "day_max_hrs" in fields:
+            device.day_max_hrs = body.day_max_hrs
+        if "day_end_notify_hrs" in fields:
+            device.day_end_notify_hrs = body.day_end_notify_hrs
+
+        session.commit()
+        session.refresh(device)
+        return _device_response(device)
 
 
 @router.get("/devices/{device_id}", response_model=DeviceResponse)

@@ -1,4 +1,4 @@
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import {
   DashboardApiError,
   createApiKey,
@@ -8,8 +8,8 @@ import {
 const NO_STORE = { "Cache-Control": "no-store" };
 
 export async function GET() {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       { code: "AUTHENTICATION_REQUIRED", error: "Sign in to load API keys." },
       { status: 401, headers: NO_STORE },
@@ -17,7 +17,7 @@ export async function GET() {
   }
 
   try {
-    const keys = await listApiKeys(session.user.id);
+    const keys = await listApiKeys(session.subject);
     return Response.json(keys, { headers: NO_STORE });
   } catch (error) {
     if (!(error instanceof DashboardApiError)) throw error;
@@ -29,8 +29,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       { code: "AUTHENTICATION_REQUIRED", error: "Sign in to create an API key." },
       { status: 401, headers: NO_STORE },
@@ -81,7 +81,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const created = await createApiKey(session.user.id, {
+    const created = await createApiKey(session.subject, {
       name: name.trim(),
       scope,
       ...(typeof deviceId === "string" ? { deviceId } : {}),

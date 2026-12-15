@@ -1,4 +1,4 @@
-import { auth } from "@/auth";
+import { getSession } from "@/lib/session";
 import { DashboardApiError, revokeApiKey } from "@/lib/dashboard-api";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -8,8 +8,8 @@ interface RouteContext {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const session = await auth();
-  if (!session?.user?.id) {
+  const session = await getSession();
+  if (!session) {
     return Response.json(
       { code: "AUTHENTICATION_REQUIRED", error: "Sign in to manage API keys." },
       { status: 401, headers: NO_STORE },
@@ -18,7 +18,7 @@ export async function DELETE(_request: Request, context: RouteContext) {
 
   const { apiKeyId } = await context.params;
   try {
-    await revokeApiKey(session.user.id, apiKeyId);
+    await revokeApiKey(session.subject, apiKeyId);
     return new Response(null, { status: 204, headers: NO_STORE });
   } catch (error) {
     if (!(error instanceof DashboardApiError)) throw error;

@@ -19,7 +19,7 @@ dependencies = [
 
 [project.scripts]
 zimfiscit-alert-worker = "zimfiscit.alert_worker:main"
-zimfiscit-link-account = "zimfiscit.account_admin:main"
+zimfiscit-account = "zimfiscit.account_admin:main"
 
 [project.optional-dependencies]
 dev = [
