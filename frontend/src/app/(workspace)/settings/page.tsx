@@ -1,11 +1,28 @@
 "use client";
 
-import { Bell, Globe2, KeyRound, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import {
+  Bell,
+  Globe2,
+  KeyRound,
+  Plus,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  Webhook,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { EmptyState, PageHeader, ScenarioNote, StatusBadge } from "@/components/ui";
 import { useDashboard } from "@/components/dashboard-provider";
 import { formatDateTime } from "@/lib/format";
-import type { ApiKeyCreated, ApiKeySummary } from "@/lib/types";
+import type {
+  AlertContact,
+  ApiKeyCreated,
+  ApiKeySummary,
+  AuditLogEntry,
+  WebhookDelivery,
+  WebhookEndpoint,
+  WebhookEndpointCreated,
+} from "@/lib/types";
 
 function errorMessage(payload: unknown, fallback: string): string {
   if (
@@ -46,6 +63,18 @@ export default function SettingsPage() {
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
 
+  // Notification & audit state (live mode)
+  const [contacts, setContacts] = useState<AlertContact[]>([]);
+  const [contactEmail, setContactEmail] = useState("");
+  const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([]);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [createdSecret, setCreatedSecret] = useState<WebhookEndpointCreated | null>(null);
+  const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [opsError, setOpsError] = useState("");
+  const [savingContact, setSavingContact] = useState(false);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+
   const loadKeys = useCallback(async () => {
     if (mode !== "live") return;
     const response = await fetch("/api/api-keys", { cache: "no-store" });
@@ -57,6 +86,26 @@ export default function SettingsPage() {
       throw new Error("The dashboard returned an invalid API key list.");
     }
     return payload as ApiKeySummary[];
+  }, [mode]);
+
+  const loadNotificationsAndAudit = useCallback(async () => {
+    if (mode !== "live") return;
+    const [cRes, eRes, dRes, aRes] = await Promise.all([
+      fetch("/api/alert-contacts", { cache: "no-store" }),
+      fetch("/api/webhook-endpoints", { cache: "no-store" }),
+      fetch("/api/webhook-deliveries", { cache: "no-store" }),
+      fetch("/api/audit-logs", { cache: "no-store" }),
+    ]);
+    const [cBody, eBody, dBody, aBody] = await Promise.all([
+      readJson(cRes),
+      readJson(eRes),
+      readJson(dRes),
+      readJson(aRes),
+    ]);
+    if (cRes.ok && Array.isArray(cBody)) setContacts(cBody as AlertContact[]);
+    if (eRes.ok && Array.isArray(eBody)) setEndpoints(eBody as WebhookEndpoint[]);
+    if (dRes.ok && Array.isArray(dBody)) setDeliveries(dBody as WebhookDelivery[]);
+    if (aRes.ok && Array.isArray(aBody)) setAuditLogs(aBody as AuditLogEntry[]);
   }, [mode]);
 
   useEffect(() => {
@@ -77,10 +126,117 @@ export default function SettingsPage() {
       .finally(() => {
         if (active) setKeysLoading(false);
       });
+    void Promise.all([
+      fetch("/api/alert-contacts", { cache: "no-store" }).then(async (r) => ({ ok: r.ok, body: await readJson(r) })),
+      fetch("/api/webhook-endpoints", { cache: "no-store" }).then(async (r) => ({ ok: r.ok, body: await readJson(r) })),
+      fetch("/api/webhook-deliveries", { cache: "no-store" }).then(async (r) => ({ ok: r.ok, body: await readJson(r) })),
+      fetch("/api/audit-logs", { cache: "no-store" }).then(async (r) => ({ ok: r.ok, body: await readJson(r) })),
+    ])
+      .then(([c, e, d, a]) => {
+        if (!active) return;
+        if (c.ok && Array.isArray(c.body)) setContacts(c.body as AlertContact[]);
+        if (e.ok && Array.isArray(e.body)) setEndpoints(e.body as WebhookEndpoint[]);
+        if (d.ok && Array.isArray(d.body)) setDeliveries(d.body as WebhookDelivery[]);
+        if (a.ok && Array.isArray(a.body)) setAuditLogs(a.body as AuditLogEntry[]);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
   }, [loadKeys, mode]);
+
+  async function addContact() {
+    setSavingContact(true);
+    setOpsError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/alert-contacts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: contactEmail }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(errorMessage(payload, "Alert contact could not be added."));
+      }
+      setContactEmail("");
+      setNotice("Alert email contact added.");
+      await loadNotificationsAndAudit();
+    } catch (err) {
+      setOpsError(err instanceof Error ? err.message : "Alert contact could not be added.");
+    } finally {
+      setSavingContact(false);
+    }
+  }
+
+  async function removeContact(contactId: string) {
+    setOpsError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/alert-contacts/${encodeURIComponent(contactId)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const payload = await readJson(response);
+        throw new Error(errorMessage(payload, "Alert contact could not be deleted."));
+      }
+      setNotice("Alert contact removed.");
+      await loadNotificationsAndAudit();
+    } catch (err) {
+      setOpsError(err instanceof Error ? err.message : "Alert contact could not be deleted.");
+    }
+  }
+
+  async function addWebhook() {
+    setSavingWebhook(true);
+    setOpsError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/webhook-endpoints", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: webhookUrl,
+          events: [
+            "alert.opened",
+            "alert.acknowledged",
+            "alert.resolved",
+            "tax_clearance.warning",
+          ],
+        }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(errorMessage(payload, "Webhook endpoint could not be added."));
+      }
+      setCreatedSecret(payload as WebhookEndpointCreated);
+      setWebhookUrl("");
+      setNotice("Webhook endpoint added. Copy the signing secret now; it is shown once.");
+      await loadNotificationsAndAudit();
+    } catch (err) {
+      setOpsError(err instanceof Error ? err.message : "Webhook endpoint could not be added.");
+    } finally {
+      setSavingWebhook(false);
+    }
+  }
+
+  async function removeWebhook(endpointId: string) {
+    setOpsError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/webhook-endpoints/${encodeURIComponent(endpointId)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const payload = await readJson(response);
+        throw new Error(errorMessage(payload, "Webhook endpoint could not be removed."));
+      }
+      setNotice("Webhook endpoint removed.");
+      await loadNotificationsAndAudit();
+    } catch (err) {
+      setOpsError(err instanceof Error ? err.message : "Webhook endpoint could not be removed.");
+    }
+  }
 
   async function createKey() {
     setCreating(true);
@@ -344,37 +500,215 @@ export default function SettingsPage() {
             </div>
           </section>
 
-          <section className="panel settings-panel">
-            <div className="settings-section-heading">
-              <div className="settings-icon settings-icon-blue"><Bell size={18} /></div>
-              <div>
-                <h2>Alert preferences</h2>
-                <p>
-                  {mode === "local-demo"
-                    ? "These controls are local preview state only."
-                    : "These controls are local-only previews and do not change live alert delivery."}
-                </p>
+          {mode === "live" ? (
+            <>
+              <section className="panel settings-panel">
+                <div className="settings-section-heading">
+                  <div className="settings-icon settings-icon-blue"><Bell size={18} /></div>
+                  <div>
+                    <h2>Alert email contacts &amp; webhooks</h2>
+                    <p>Configure where alert and ITF263 expiry notifications are delivered.</p>
+                  </div>
+                </div>
+                {opsError && <div className="form-error" role="alert">{opsError}</div>}
+
+                <div className="api-key-form">
+                  <div className="api-key-form-grid">
+                    <label className="form-field">
+                      <span>Alert email address</span>
+                      <input
+                        onChange={(e) => setContactEmail(e.target.value)}
+                        placeholder="finance@company.co.zw"
+                        type="email"
+                        value={contactEmail}
+                      />
+                    </label>
+                    <button
+                      className="button button-primary"
+                      disabled={savingContact || !contactEmail.trim()}
+                      onClick={() => void addContact()}
+                      type="button"
+                    >
+                      <Plus size={15} /> {savingContact ? "Adding…" : "Add email"}
+                    </button>
+                  </div>
+                </div>
+
+                {contacts.length > 0 && (
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr><th>Channel</th><th>Address</th><th>Action</th></tr>
+                      </thead>
+                      <tbody>
+                        {contacts.map((c) => (
+                          <tr key={c.id}>
+                            <td>{c.channel}</td>
+                            <td className="mono-cell">{c.address}</td>
+                            <td>
+                              <button
+                                aria-label={`Delete ${c.address}`}
+                                className="button button-table button-danger-quiet"
+                                onClick={() => void removeContact(c.id)}
+                                type="button"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="api-key-form">
+                  <div className="api-key-form-grid">
+                    <label className="form-field">
+                      <span>Webhook endpoint URL</span>
+                      <input
+                        onChange={(e) => setWebhookUrl(e.target.value)}
+                        placeholder="https://erp.company.co.zw/hooks/zimfiscit"
+                        type="url"
+                        value={webhookUrl}
+                      />
+                    </label>
+                    <button
+                      className="button button-primary"
+                      disabled={savingWebhook || !webhookUrl.trim()}
+                      onClick={() => void addWebhook()}
+                      type="button"
+                    >
+                      <Webhook size={15} /> {savingWebhook ? "Adding…" : "Add webhook"}
+                    </button>
+                  </div>
+                </div>
+
+                {createdSecret && (
+                  <div className="api-key-reveal" role="status">
+                    <div className="api-key-reveal-header">
+                      <strong>Copy your webhook signing secret</strong>
+                      <span>Shown once only (X-Zimfiscit-Signature HMAC-SHA256).</span>
+                    </div>
+                    <code className="api-key-token">{createdSecret.secret}</code>
+                  </div>
+                )}
+
+                {endpoints.length > 0 && (
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr><th>URL</th><th>Events</th><th>Action</th></tr>
+                      </thead>
+                      <tbody>
+                        {endpoints.map((ep) => (
+                          <tr key={ep.id}>
+                            <td className="mono-cell">{ep.url}</td>
+                            <td className="muted-cell">{ep.events.join(", ")}</td>
+                            <td>
+                              <button
+                                aria-label={`Delete ${ep.url}`}
+                                className="button button-table button-danger-quiet"
+                                onClick={() => void removeWebhook(ep.id)}
+                                type="button"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {deliveries.length > 0 && (
+                  <div className="api-key-list">
+                    <div className="eyebrow">RECENT WEBHOOK DELIVERIES</div>
+                    <div className="table-scroll">
+                      <table className="data-table">
+                        <thead>
+                          <tr><th>Event</th><th>Status</th><th>Attempts</th><th>HTTP</th><th>Time</th></tr>
+                        </thead>
+                        <tbody>
+                          {deliveries.slice(0, 10).map((d) => (
+                            <tr key={d.id}>
+                              <td>{d.event}</td>
+                              <td>{d.status}</td>
+                              <td>{d.attempts}</td>
+                              <td className="mono-cell">{d.last_response_code ?? "—"}</td>
+                              <td className="muted-cell">{formatDateTime(d.created_at)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="panel settings-panel">
+                <div className="settings-section-heading">
+                  <div className="settings-icon settings-icon-purple"><ShieldCheck size={18} /></div>
+                  <div>
+                    <h2>Audit log</h2>
+                    <p>Recent security, alert, and tax-clearance actions for your business.</p>
+                  </div>
+                </div>
+                {auditLogs.length === 0 ? (
+                  <EmptyState
+                    description="Actions such as alert updates, certificate uploads, and webhook deliveries appear here."
+                    title="No audit events yet"
+                  />
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr><th>When</th><th>Actor</th><th>Action</th></tr>
+                      </thead>
+                      <tbody>
+                        {auditLogs.slice(0, 15).map((entry) => (
+                          <tr key={entry.id}>
+                            <td className="muted-cell">{formatDateTime(entry.at)}</td>
+                            <td className="muted-cell">{entry.actor_type}</td>
+                            <td className="mono-cell">{entry.action}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </>
+          ) : (
+            <section className="panel settings-panel">
+              <div className="settings-section-heading">
+                <div className="settings-icon settings-icon-blue"><Bell size={18} /></div>
+                <div>
+                  <h2>Alert preferences</h2>
+                  <p>These controls are local preview state only.</p>
+                </div>
               </div>
-            </div>
-            <SettingToggle
-              checked={emailAlerts}
-              description="Receive a notification when a critical demo alert is created."
-              label="Critical alerts"
-              onChange={setEmailAlerts}
-            />
-            <SettingToggle
-              checked={certificateAlerts}
-              description="Show reminders when a sample certificate is near expiry."
-              label="Certificate reminders"
-              onChange={setCertificateAlerts}
-            />
-            <SettingToggle
-              checked={dailySummary}
-              description="Preview a daily activity summary in the demo."
-              label="Daily summary"
-              onChange={setDailySummary}
-            />
-          </section>
+              <SettingToggle
+                checked={emailAlerts}
+                description="Receive a notification when a critical demo alert is created."
+                label="Critical alerts"
+                onChange={setEmailAlerts}
+              />
+              <SettingToggle
+                checked={certificateAlerts}
+                description="Show reminders when a sample certificate is near expiry."
+                label="Certificate reminders"
+                onChange={setCertificateAlerts}
+              />
+              <SettingToggle
+                checked={dailySummary}
+                description="Preview a daily activity summary in the demo."
+                label="Daily summary"
+                onChange={setDailySummary}
+              />
+            </section>
+          )}
 
           <section className="panel settings-panel">
             <div className="settings-section-heading">

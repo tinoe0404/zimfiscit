@@ -272,3 +272,42 @@ export interface TaxClearancePeriodSummary {
   currencies: TaxPeriodCurrencySummary[];
   tax_breakdown: TaxPeriodBreakdown[];
 }
+
+export interface AlertContact {
+  id: string;
+  channel: string;
+  address: string;
+  active: boolean;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  events: string[];
+  active: boolean;
+}
+
+export interface WebhookEndpointCreated extends WebhookEndpoint {
+  secret: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  endpoint_id: string;
+  event: string;
+  status: string;
+  attempts: number;
+  last_response_code: number | null;
+  next_attempt_at: string | null;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  at: string;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  device_id: string | null;
+  details: Record<string, unknown> | null;
+}

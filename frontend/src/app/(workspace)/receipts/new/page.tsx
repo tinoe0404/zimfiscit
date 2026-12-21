@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, CircleAlert, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleAlert, ShieldCheck, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
@@ -34,6 +34,81 @@ export default function NewReceiptPage() {
   const [taxId, setTaxId] = useState("1");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [batchResults, setBatchResults] = useState<
+    Array<{ line: number; invoiceNumber: string; ok: boolean; message: string }>
+  >([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  async function handleCsvUpload(file: File | null) {
+    if (mode !== "live" || !file || !deviceId) return;
+    setBatchBusy(true);
+    setBatchResults([]);
+    setError("");
+    try {
+      const text = await file.text();
+      const lines = text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const startIndex =
+        lines[0]?.toLowerCase().includes("invoicenumber") ? 1 : 0;
+      const results: Array<{
+        line: number;
+        invoiceNumber: string;
+        ok: boolean;
+        message: string;
+      }> = [];
+      for (let i = startIndex; i < lines.length; i += 1) {
+        const cols = lines[i].split(",").map((c) => c.trim());
+        const [inv, cur, amt, item, tx] = cols;
+        if (!inv || !cur || !amt) {
+          results.push({
+            line: i + 1,
+            invoiceNumber: inv || `Row ${i + 1}`,
+            ok: false,
+            message: "Expected: invoiceNumber,currency,amount,itemName,taxId",
+          });
+          continue;
+        }
+        const response = await fetch("/api/receipts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            deviceId,
+            invoiceNumber: inv,
+            currency: cur.toUpperCase(),
+            amount: amt,
+            itemName: item || "Sale item",
+            taxId: tx ? Number(tx) : 1,
+          }),
+        });
+        const payload: unknown = await response.json().catch(() => null);
+        if (response.ok) {
+          results.push({
+            line: i + 1,
+            invoiceNumber: inv,
+            ok: true,
+            message: "Queued",
+          });
+        } else {
+          results.push({
+            line: i + 1,
+            invoiceNumber: inv,
+            ok: false,
+            message: errorMessage(payload, "Failed to queue"),
+          });
+        }
+      }
+      setBatchResults(results);
+      if (results.some((r) => r.ok)) {
+        await reload();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "CSV upload failed.");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
 
   const availableDevices = data.devices.filter(
     (device) => device.businessId === business.id,
@@ -262,6 +337,53 @@ export default function NewReceiptPage() {
           </p>
         </aside>
       </div>
+
+      {mode === "live" && (
+        <section className="panel directory-panel">
+          <div className="panel-heading">
+            <div>
+              <div className="eyebrow">BATCH CSV INTAKE · QUEUE ONLY</div>
+              <h2>Upload invoice CSV</h2>
+            </div>
+            <span className="table-caption">
+              Columns: invoiceNumber,currency,amount,itemName,taxId
+            </span>
+          </div>
+          <label className="button button-secondary">
+            <Upload size={16} />
+            <span>{batchBusy ? "Uploading CSV…" : "Choose CSV file"}</span>
+            <input
+              accept=".csv,text/csv"
+              disabled={batchBusy || !deviceId}
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0] ?? null;
+                e.target.value = "";
+                void handleCsvUpload(f);
+              }}
+              type="file"
+            />
+          </label>
+          {batchResults.length > 0 && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr><th>Line</th><th>Invoice</th><th>Outcome</th></tr>
+                </thead>
+                <tbody>
+                  {batchResults.map((r) => (
+                    <tr key={`${r.line}-${r.invoiceNumber}`}>
+                      <td>{r.line}</td>
+                      <td className="mono-cell">{r.invoiceNumber}</td>
+                      <td>{r.ok ? "Queued" : r.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </>
   );
 }

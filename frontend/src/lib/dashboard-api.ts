@@ -24,8 +24,10 @@ import {
   type FiscalDayApiRecord,
 } from "@/lib/dashboard-mapping";
 import type {
+  AlertContact,
   ApiKeyCreated,
   ApiKeySummary,
+  AuditLogEntry,
   Business,
   DashboardData,
   DeviceDetailData,
@@ -35,6 +37,9 @@ import type {
   TaxClearanceOverview,
   TaxClearancePeriodSummary,
   ComplianceObligation,
+  WebhookDelivery,
+  WebhookEndpoint,
+  WebhookEndpointCreated,
 } from "@/lib/types";
 
 const TOKEN_ISSUER = "zimfiscit-dashboard";
@@ -1027,5 +1032,93 @@ export async function getTaxClearancePeriodSummary(
     subject,
     `/api/v1/tax-clearance/period-summary${query ? `?${query}` : ""}`,
     (value) => value as TaxClearancePeriodSummary,
+  );
+}
+
+export async function listAlertContacts(subject: string): Promise<AlertContact[]> {
+  return backendRequest(
+    subject,
+    "/api/v1/alert-contacts",
+    (value) => value as AlertContact[],
+  );
+}
+
+export async function createAlertContact(
+  subject: string,
+  input: { channel: string; address: string },
+): Promise<AlertContact> {
+  return backendRequest(
+    subject,
+    "/api/v1/alert-contacts",
+    (value) => value as AlertContact,
+    "POST",
+    input,
+  );
+}
+
+export async function deleteAlertContact(
+  subject: string,
+  contactId: string,
+): Promise<void> {
+  assertUuid(contactId, "contact");
+  await backendRequest(
+    subject,
+    `/api/v1/alert-contacts/${encodeURIComponent(contactId)}`,
+    () => undefined,
+    "DELETE",
+  );
+}
+
+export async function listWebhookEndpoints(
+  subject: string,
+): Promise<WebhookEndpoint[]> {
+  return backendRequest(
+    subject,
+    "/api/v1/webhook-endpoints",
+    (value) => value as WebhookEndpoint[],
+  );
+}
+
+export async function createWebhookEndpoint(
+  subject: string,
+  input: { url: string; events: string[] },
+): Promise<WebhookEndpointCreated> {
+  return backendRequest(
+    subject,
+    "/api/v1/webhook-endpoints",
+    (value) => value as WebhookEndpointCreated,
+    "POST",
+    input,
+  );
+}
+
+export async function deleteWebhookEndpoint(
+  subject: string,
+  endpointId: string,
+): Promise<void> {
+  assertUuid(endpointId, "endpoint");
+  await backendRequest(
+    subject,
+    `/api/v1/webhook-endpoints/${encodeURIComponent(endpointId)}`,
+    () => undefined,
+    "DELETE",
+  );
+}
+
+export async function listWebhookDeliveries(
+  subject: string,
+): Promise<WebhookDelivery[]> {
+  return backendRequest(
+    subject,
+    "/api/v1/webhook-deliveries?limit=25",
+    (value) => value as WebhookDelivery[],
+  );
+}
+
+export async function listAuditLogs(subject: string): Promise<AuditLogEntry[]> {
+  return backendRequest(
+    subject,
+    "/api/v1/audit-logs?limit=50",
+    (value) => value as AuditLogEntry[],
   );
 }
