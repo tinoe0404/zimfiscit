@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     BaseModel,
@@ -362,6 +363,8 @@ class TaxClearanceCertificateResponse(BaseModel):
     effective_status: str
     days_until_expiry: int
     notes: str | None
+    has_document: bool
+    document_filename: str | None
     created_at: datetime
 
 
@@ -400,6 +403,31 @@ class TaxClearanceOverviewResponse(BaseModel):
     certificates: list[TaxClearanceCertificateResponse]
     obligations: list[ComplianceObligationResponse]
     warnings: list[TaxClearanceWarningResponse]
+
+
+class TaxPeriodCurrencySummaryResponse(BaseModel):
+    currency: str
+    receipt_count: int
+    queued_count: int
+    accepted_count: int
+    gross_sales: str
+
+
+class TaxPeriodBreakdownResponse(BaseModel):
+    currency: str
+    tax_code: str | None
+    tax_percent: str | None
+    tax_amount: str
+    sales_amount_with_tax: str
+
+
+class TaxClearancePeriodSummaryResponse(BaseModel):
+    from_date: date
+    to_date: date
+    provisional: bool
+    zimra_verified: bool
+    currencies: list[TaxPeriodCurrencySummaryResponse]
+    tax_breakdown: list[TaxPeriodBreakdownResponse]
 
 
 class ReceiptSummaryResponse(BaseModel):
@@ -2590,6 +2618,8 @@ def _tax_certificate_response(
         effective_status=effective_certificate_status(cert, today=today),
         days_until_expiry=days_until_expiry(cert, today=today),
         notes=cert.notes,
+        has_document=cert.document_bytes is not None,
+        document_filename=cert.document_filename,
         created_at=_utc_datetime(cert.created_at),
     )
 
@@ -2917,3 +2947,215 @@ def delete_compliance_obligation(
             details={"obligation_id": str(obligation_id)},
         )
     return Response(status_code=204)
+
+
+_MAX_CERT_PDF_BYTES = 2 * 1024 * 1024
+
+
+@router.post(
+    "/tax-clearance/certificates/{certificate_id}/document",
+    response_model=TaxClearanceCertificateResponse,
+)
+async def upload_tax_clearance_document(
+    certificate_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+    file: Annotated[UploadFile, File(...)],
+) -> TaxClearanceCertificateResponse:
+    _require_business_scope(principal)
+    raw = await file.read(_MAX_CERT_PDF_BYTES + 1)
+    if len(raw) == 0 or len(raw) > _MAX_CERT_PDF_BYTES:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_CERTIFICATE_DOCUMENT",
+            title="Document is invalid",
+            detail="Upload a non-empty PDF file up to 2 MB.",
+        )
+    if not raw.startswith(b"%PDF-"):
+        raise ApiError(
+            status_code=422,
+            code="INVALID_CERTIFICATE_DOCUMENT",
+            title="Document must be a PDF",
+            detail="Only PDF files are supported for ITF263 certificates.",
+        )
+    filename = (file.filename or "itf263.pdf").strip()[:255] or "itf263.pdf"
+    if not filename.lower().endswith(".pdf"):
+        filename = f"{filename[:251]}.pdf"
+
+    today = _harare_now_local().date()
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        cert = session.scalar(
+            select(TaxClearanceCertificate).where(
+                TaxClearanceCertificate.id == certificate_id,
+                TaxClearanceCertificate.business_id == principal.business_id,
+            )
+        )
+        if cert is None:
+            raise ApiError(
+                status_code=404,
+                code="TAX_CERTIFICATE_NOT_FOUND",
+                title="Tax clearance certificate not found",
+                detail=(
+                    "The tax clearance certificate is not available to this business."
+                ),
+            )
+        cert.document_filename = filename
+        cert.document_content_type = "application/pdf"
+        cert.document_bytes = raw
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="tax_clearance.document_uploaded",
+            details={
+                "certificate_id": str(cert.id),
+                "filename": filename,
+                "size_bytes": len(raw),
+            },
+        )
+        session.flush()
+        return _tax_certificate_response(cert, today=today)
+
+
+@router.get("/tax-clearance/certificates/{certificate_id}/document")
+def download_tax_clearance_document(
+    certificate_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> Response:
+    _require_business_scope(principal)
+    with sessions() as session:
+        cert = session.scalar(
+            select(TaxClearanceCertificate).where(
+                TaxClearanceCertificate.id == certificate_id,
+                TaxClearanceCertificate.business_id == principal.business_id,
+            )
+        )
+        if cert is None or cert.document_bytes is None:
+            raise ApiError(
+                status_code=404,
+                code="TAX_CERTIFICATE_DOCUMENT_NOT_FOUND",
+                title="Certificate document not found",
+                detail="No PDF document is attached to this certificate.",
+            )
+        safe_name = (cert.document_filename or "itf263.pdf").replace('"', "")
+        return Response(
+            content=cert.document_bytes,
+            media_type=cert.document_content_type or "application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
+
+@dataclass
+class _CurrencyBucket:
+    receipt_count: int = 0
+    queued_count: int = 0
+    accepted_count: int = 0
+    gross_sales: Decimal = Decimal("0.00")
+
+
+@router.get(
+    "/tax-clearance/period-summary",
+    response_model=TaxClearancePeriodSummaryResponse,
+)
+def get_tax_clearance_period_summary(
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+    from_date: date | None = None,
+    to_date: date | None = None,
+) -> TaxClearancePeriodSummaryResponse:
+    _require_business_scope(principal)
+    today = _harare_now_local().date()
+    end_date = to_date or today
+    start_date = from_date or end_date.replace(day=1)
+    if end_date < start_date:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_DATE_RANGE",
+            title="Date range is invalid",
+            detail="to_date must be on or after from_date.",
+            field="to_date",
+        )
+
+    start_dt = datetime.combine(start_date, datetime.min.time())
+    end_dt = datetime.combine(end_date, datetime.max.time())
+
+    with sessions() as session:
+        receipts = session.scalars(
+            select(Receipt).where(
+                Receipt.business_id == principal.business_id,
+                Receipt.receipt_date_local >= start_dt,
+                Receipt.receipt_date_local <= end_dt,
+                Receipt.status != "failed",
+            )
+        ).all()
+
+        currency_buckets: dict[str, _CurrencyBucket] = {}
+        receipt_ids: list[UUID] = []
+        receipt_currency: dict[UUID, str] = {}
+        for rec in receipts:
+            receipt_ids.append(rec.id)
+            receipt_currency[rec.id] = rec.currency
+            bucket = currency_buckets.setdefault(rec.currency, _CurrencyBucket())
+            bucket.receipt_count += 1
+            if rec.status == "queued":
+                bucket.queued_count += 1
+            if rec.status == "accepted":
+                bucket.accepted_count += 1
+            bucket.gross_sales += rec.receipt_total
+
+        tax_buckets: dict[
+            tuple[str, str | None, Decimal | None], dict[str, Decimal]
+        ] = {}
+        if receipt_ids:
+            taxes = session.scalars(
+                select(ReceiptTax).where(ReceiptTax.receipt_id.in_(receipt_ids))
+            ).all()
+            for tax in taxes:
+                cur = receipt_currency[tax.receipt_id]
+                key = (cur, tax.tax_code, tax.tax_percent)
+                tb = tax_buckets.setdefault(
+                    key,
+                    {
+                        "tax_amount": Decimal("0.00"),
+                        "sales_amount_with_tax": Decimal("0.00"),
+                    },
+                )
+                tb["tax_amount"] += tax.tax_amount
+                tb["sales_amount_with_tax"] += tax.sales_amount_with_tax
+
+    return TaxClearancePeriodSummaryResponse(
+        from_date=start_date,
+        to_date=end_date,
+        provisional=True,
+        zimra_verified=False,
+        currencies=[
+            TaxPeriodCurrencySummaryResponse(
+                currency=cur,
+                receipt_count=data.receipt_count,
+                queued_count=data.queued_count,
+                accepted_count=data.accepted_count,
+                gross_sales=format(data.gross_sales, ".2f"),
+            )
+            for cur, data in sorted(currency_buckets.items())
+        ],
+        tax_breakdown=[
+            TaxPeriodBreakdownResponse(
+                currency=cur,
+                tax_code=code,
+                tax_percent=format(pct, "f") if pct is not None else None,
+                tax_amount=format(vals["tax_amount"], ".2f"),
+                sales_amount_with_tax=format(vals["sales_amount_with_tax"], ".2f"),
+            )
+            for (cur, code, pct), vals in sorted(
+                tax_buckets.items(),
+                key=lambda item: (item[0][0], item[0][1] or ""),
+            )
+        ],
+    )

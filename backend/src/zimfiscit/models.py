@@ -625,6 +625,9 @@ class TaxClearanceCertificate(Base):
     verification_code: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     notes: Mapped[str | None] = mapped_column(Text)
+    document_filename: Mapped[str | None] = mapped_column(String(255))
+    document_content_type: Mapped[str | None] = mapped_column(String(100))
+    document_bytes: Mapped[bytes | None] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

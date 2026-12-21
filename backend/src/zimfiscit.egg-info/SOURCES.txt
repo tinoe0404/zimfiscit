@@ -3,11 +3,13 @@ pyproject.toml
 src/zimfiscit/__init__.py
 src/zimfiscit/account_admin.py
 src/zimfiscit/accounts.py
+src/zimfiscit/alert_delivery.py
 src/zimfiscit/alert_service.py
 src/zimfiscit/alert_worker.py
 src/zimfiscit/api.py
 src/zimfiscit/api_keys.py
 src/zimfiscit/app.py
+src/zimfiscit/audit.py
 src/zimfiscit/config.py
 src/zimfiscit/dashboard_auth.py
 src/zimfiscit/fdms.py
@@ -17,8 +19,10 @@ src/zimfiscit/passwords.py
 src/zimfiscit/protocol.py
 src/zimfiscit/receipt_service.py
 src/zimfiscit/receipt_store.py
+src/zimfiscit/security.py
 src/zimfiscit/simulator.py
 src/zimfiscit/state.py
+src/zimfiscit/tax_clearance.py
 src/zimfiscit/validation.py
 src/zimfiscit/worker.py
 src/zimfiscit.egg-info/PKG-INFO
@@ -28,6 +32,7 @@ src/zimfiscit.egg-info/entry_points.txt
 src/zimfiscit.egg-info/requires.txt
 src/zimfiscit.egg-info/top_level.txt
 tests/test_accounts.py
+tests/test_alert_delivery.py
 tests/test_alert_service.py
 tests/test_alert_worker.py
 tests/test_api.py
@@ -40,5 +45,7 @@ tests/test_protocol.py
 tests/test_receipt_service.py
 tests/test_receipt_store.py
 tests/test_schema.py
+tests/test_security.py
 tests/test_state_and_validation.py
+tests/test_tax_clearance.py
 tests/test_worker.py

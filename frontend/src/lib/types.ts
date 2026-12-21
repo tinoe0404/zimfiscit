@@ -216,6 +216,8 @@ export interface TaxClearanceCertificate {
   effective_status: "valid" | "expiring_soon" | "expired" | "revoked" | string;
   days_until_expiry: number;
   notes: string | null;
+  has_document: boolean;
+  document_filename: string | null;
   created_at: string;
 }
 
@@ -244,4 +246,29 @@ export interface TaxClearanceOverview {
   certificates: TaxClearanceCertificate[];
   obligations: ComplianceObligation[];
   warnings: TaxClearanceWarning[];
+}
+
+export interface TaxPeriodCurrencySummary {
+  currency: string;
+  receipt_count: number;
+  queued_count: number;
+  accepted_count: number;
+  gross_sales: string;
+}
+
+export interface TaxPeriodBreakdown {
+  currency: string;
+  tax_code: string | null;
+  tax_percent: string | null;
+  tax_amount: string;
+  sales_amount_with_tax: string;
+}
+
+export interface TaxClearancePeriodSummary {
+  from_date: string;
+  to_date: string;
+  provisional: boolean;
+  zimra_verified: boolean;
+  currencies: TaxPeriodCurrencySummary[];
+  tax_breakdown: TaxPeriodBreakdown[];
 }

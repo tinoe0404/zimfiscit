@@ -33,6 +33,7 @@ import type {
   ReceiptDetail,
   TaxClearanceCertificate,
   TaxClearanceOverview,
+  TaxClearancePeriodSummary,
   ComplianceObligation,
 } from "@/lib/types";
 
@@ -927,5 +928,104 @@ export async function deleteComplianceObligation(
     `/api/v1/tax-clearance/obligations/${encodeURIComponent(obligationId)}`,
     () => undefined,
     "DELETE",
+  );
+}
+
+export async function uploadTaxClearanceDocument(
+  subject: string,
+  certificateId: string,
+  formData: FormData,
+): Promise<TaxClearanceCertificate> {
+  assertUuid(certificateId, "certificate");
+  const { baseUrl, secret } = configuration();
+  const token = await dashboardToken(subject, secret);
+  const response = await fetch(
+    new URL(
+      `/api/v1/tax-clearance/certificates/${encodeURIComponent(certificateId)}/document`,
+      baseUrl.origin,
+    ),
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData,
+      cache: "no-store",
+      redirect: "error",
+    },
+  );
+  const payload = await readJson(response);
+  if (!response.ok) {
+    const problem =
+      typeof payload === "object" && payload !== null && !Array.isArray(payload)
+        ? payload
+        : {};
+    const detail =
+      "detail" in problem && typeof problem.detail === "string"
+        ? problem.detail
+        : "Document upload failed.";
+    const code =
+      "code" in problem && typeof problem.code === "string"
+        ? problem.code
+        : "UPLOAD_FAILED";
+    throw new DashboardApiError(detail, response.status, code);
+  }
+  return payload as TaxClearanceCertificate;
+}
+
+export async function downloadTaxClearanceDocument(
+  subject: string,
+  certificateId: string,
+): Promise<{ data: ArrayBuffer; contentType: string; filename: string }> {
+  assertUuid(certificateId, "certificate");
+  const { baseUrl, secret } = configuration();
+  const token = await dashboardToken(subject, secret);
+  const response = await fetch(
+    new URL(
+      `/api/v1/tax-clearance/certificates/${encodeURIComponent(certificateId)}/document`,
+      baseUrl.origin,
+    ),
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      redirect: "error",
+    },
+  );
+  if (!response.ok) {
+    const payload = await readJson(response).catch(() => ({}));
+    const problem =
+      typeof payload === "object" && payload !== null && !Array.isArray(payload)
+        ? payload
+        : {};
+    const detail =
+      "detail" in problem && typeof problem.detail === "string"
+        ? problem.detail
+        : "Certificate document not found.";
+    const code =
+      "code" in problem && typeof problem.code === "string"
+        ? problem.code
+        : "DOCUMENT_NOT_FOUND";
+    throw new DashboardApiError(detail, response.status, code);
+  }
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  return {
+    data: await response.arrayBuffer(),
+    contentType: response.headers.get("content-type") || "application/pdf",
+    filename: match?.[1] || "itf263.pdf",
+  };
+}
+
+export async function getTaxClearancePeriodSummary(
+  subject: string,
+  options: { fromDate?: string; toDate?: string } = {},
+): Promise<TaxClearancePeriodSummary> {
+  const params = new URLSearchParams();
+  if (options.fromDate) params.set("from_date", options.fromDate);
+  if (options.toDate) params.set("to_date", options.toDate);
+  const query = params.toString();
+  return backendRequest(
+    subject,
+    `/api/v1/tax-clearance/period-summary${query ? `?${query}` : ""}`,
+    (value) => value as TaxClearancePeriodSummary,
   );
 }

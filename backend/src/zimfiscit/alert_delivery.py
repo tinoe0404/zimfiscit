@@ -8,9 +8,10 @@ import secrets
 import smtplib
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import or_, select
@@ -20,15 +21,25 @@ from zimfiscit.audit import record_audit_log
 from zimfiscit.models import (
     Alert,
     AlertContact,
+    AuditLog,
+    Business,
+    ComplianceObligation,
     Device,
+    TaxClearanceCertificate,
     WebhookDelivery,
     WebhookEndpoint,
 )
+from zimfiscit.tax_clearance import compute_tax_clearance_warnings
 
 MAX_WEBHOOK_ATTEMPTS = 5
 RETRY_BACKOFF_SECONDS = (60, 300, 900, 3600)
 ALLOWED_WEBHOOK_EVENTS = frozenset(
-    {"alert.opened", "alert.acknowledged", "alert.resolved"}
+    {
+        "alert.opened",
+        "alert.acknowledged",
+        "alert.resolved",
+        "tax_clearance.warning",
+    }
 )
 
 
@@ -407,16 +418,146 @@ class AlertDeliveryService:
 
         return sent, failed
 
+    def notify_tax_clearance_warnings(
+        self, *, today: date | None = None
+    ) -> tuple[int, int]:
+        """Dispatch daily tax-clearance warnings via webhooks and optional SMTP."""
+        target_date = (
+            today
+            if today is not None
+            else datetime.now(ZoneInfo("Africa/Harare")).date()
+        )
+        day_iso = target_date.isoformat()
+        webhooks_enqueued = 0
+        emails_sent = 0
+
+        with self._sessions() as session:
+            businesses = session.scalars(select(Business)).all()
+
+        for business in businesses:
+            with self._sessions.begin() as session:
+                certs = list(
+                    session.scalars(
+                        select(TaxClearanceCertificate).where(
+                            TaxClearanceCertificate.business_id == business.id
+                        )
+                    ).all()
+                )
+                obligations = list(
+                    session.scalars(
+                        select(ComplianceObligation).where(
+                            ComplianceObligation.business_id == business.id
+                        )
+                    ).all()
+                )
+                warnings = compute_tax_clearance_warnings(
+                    certs, obligations, today=target_date
+                )
+                if not warnings:
+                    continue
+
+                already_sent = session.scalars(
+                    select(AuditLog.details).where(
+                        AuditLog.actor_id == str(business.id),
+                        AuditLog.action == "tax_clearance.warning_dispatched",
+                    )
+                ).all()
+                sent_keys = {
+                    (d.get("code"), d.get("as_of"))
+                    for d in already_sent
+                    if isinstance(d, dict)
+                }
+
+                endpoints = session.scalars(
+                    select(WebhookEndpoint).where(
+                        WebhookEndpoint.business_id == business.id,
+                        WebhookEndpoint.active.is_(True),
+                    )
+                ).all()
+                email_contacts = session.scalars(
+                    select(AlertContact).where(
+                        AlertContact.business_id == business.id,
+                        AlertContact.channel == "email",
+                        AlertContact.active.is_(True),
+                    )
+                ).all()
+
+                for warning in warnings:
+                    if (warning.code, day_iso) in sent_keys:
+                        continue
+
+                    dispatched_any = False
+                    for endpoint in endpoints:
+                        if "tax_clearance.warning" not in endpoint.events:
+                            continue
+                        payload: dict[str, object] = {
+                            "event": "tax_clearance.warning",
+                            "business_id": str(business.id),
+                            "code": warning.code,
+                            "severity": warning.severity,
+                            "title": warning.title,
+                            "detail": warning.detail,
+                            "as_of": day_iso,
+                            "occurred_at": datetime.now(UTC).isoformat(),
+                        }
+                        session.add(
+                            WebhookDelivery(
+                                endpoint_id=endpoint.id,
+                                event="tax_clearance.warning",
+                                payload=payload,
+                                status="queued",
+                                attempts=0,
+                                next_attempt_at=datetime.now(UTC),
+                            )
+                        )
+                        webhooks_enqueued += 1
+                        dispatched_any = True
+
+                    if self._smtp_config is not None and email_contacts:
+                        subject = f"[Zimfiscit] {warning.severity}: {warning.title}"
+                        body = (
+                            f"Business: {business.name} (TIN {business.tin})\n"
+                            f"Warning: {warning.title}\n"
+                            f"Details: {warning.detail}\n"
+                        )
+                        for contact in email_contacts:
+                            try:
+                                self._email_sender(
+                                    self._smtp_config, contact.address, subject, body
+                                )
+                                emails_sent += 1
+                                dispatched_any = True
+                            except Exception as error:
+                                self._logger.warning(
+                                    "tax_clearance_email_failed",
+                                    extra={
+                                        "event": "tax_clearance_email_failed",
+                                        "error": str(error),
+                                    },
+                                )
+
+                    if dispatched_any:
+                        record_audit_log(
+                            session,
+                            actor_type="system",
+                            actor_id=str(business.id),
+                            action="tax_clearance.warning_dispatched",
+                            details={"code": warning.code, "as_of": day_iso},
+                        )
+
+        return webhooks_enqueued, emails_sent
+
     def deliver_for_reconciliation(
         self, created_alert_ids: tuple[UUID, ...]
     ) -> AlertDeliverySummary:
         enqueued = self.enqueue_for_new_alerts(created_alert_ids)
+        tc_enqueued, tc_emails = self.notify_tax_clearance_warnings()
         webhooks_delivered, webhooks_failed = self.process_pending_webhooks()
         emails_sent, emails_failed = self.send_pending_emails()
         return AlertDeliverySummary(
-            webhooks_enqueued=enqueued,
+            webhooks_enqueued=enqueued + tc_enqueued,
             webhooks_delivered=webhooks_delivered,
             webhooks_failed=webhooks_failed,
-            emails_sent=emails_sent,
+            emails_sent=emails_sent + tc_emails,
             emails_failed=emails_failed,
         )

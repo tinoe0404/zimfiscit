@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import httpx
@@ -17,7 +17,15 @@ from zimfiscit.alert_delivery import (
 from zimfiscit.alert_service import AlertGenerationService
 from zimfiscit.api_keys import ApiKeyScope, ApiKeyService
 from zimfiscit.app import create_app
-from zimfiscit.models import Alert, AuditLog, Base, Business, Device, WebhookDelivery
+from zimfiscit.models import (
+    Alert,
+    AuditLog,
+    Base,
+    Business,
+    Device,
+    TaxClearanceCertificate,
+    WebhookDelivery,
+)
 
 
 def _setup() -> tuple[sessionmaker[Session], Business, Business, Device, ApiKeyService]:
@@ -44,6 +52,16 @@ def _setup() -> tuple[sessionmaker[Session], Business, Business, Device, ApiKeyS
             branch_name="Main",
         )
         session.add(device)
+        session.add(
+            TaxClearanceCertificate(
+                business_id=business.id,
+                certificate_number="ITF263-VALID",
+                tax_year=2026,
+                issued_date=date(2026, 1, 1),
+                expiry_date=date(2027, 12, 31),
+                status="active",
+            )
+        )
     return sessions, business, other, device, ApiKeyService(sessions)
 
 

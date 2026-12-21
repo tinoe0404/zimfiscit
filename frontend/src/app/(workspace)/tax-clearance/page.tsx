@@ -3,15 +3,17 @@
 import {
   AlertTriangle,
   Check,
+  Download,
   FileCheck2,
   Plus,
   ShieldCheck,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useDashboard } from "@/components/dashboard-provider";
 import { EmptyState, MetricCard, PageHeader, ScenarioNote } from "@/components/ui";
-import type { TaxClearanceOverview } from "@/lib/types";
+import type { TaxClearanceOverview, TaxClearancePeriodSummary } from "@/lib/types";
 
 function errorMessage(payload: unknown, fallback: string): string {
   if (
@@ -49,6 +51,8 @@ const demoOverview: TaxClearanceOverview = {
       effective_status: "expiring_soon",
       days_until_expiry: 10,
       notes: "Sample ITF263 record in local demo mode.",
+      has_document: false,
+      document_filename: null,
       created_at: "2026-01-15T08:00:00Z",
     },
   ],
@@ -127,6 +131,16 @@ export default function TaxClearancePage() {
   const [obDueDate, setObDueDate] = useState("");
   const [savingOb, setSavingOb] = useState(false);
 
+  // Period summary (Stage B)
+  const [periodSummary, setPeriodSummary] = useState<TaxClearancePeriodSummary | null>(
+    null,
+  );
+  const [fromDate, setFromDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  });
+  const [toDate, setToDate] = useState(() => new Date().toISOString().slice(0, 10));
+
   const fetchOverview = useCallback(async (): Promise<TaxClearanceOverview> => {
     const response = await fetch("/api/tax-clearance", { cache: "no-store" });
     const payload = await readJson(response);
@@ -138,6 +152,24 @@ export default function TaxClearancePage() {
     return payload as TaxClearanceOverview;
   }, []);
 
+  const fetchSummary = useCallback(
+    async (from: string, to: string): Promise<TaxClearancePeriodSummary> => {
+      const params = new URLSearchParams({ from_date: from, to_date: to });
+      const response = await fetch(
+        `/api/tax-clearance/period-summary?${params.toString()}`,
+        { cache: "no-store" },
+      );
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(
+          errorMessage(payload, "Period summary could not be loaded."),
+        );
+      }
+      return payload as TaxClearancePeriodSummary;
+    },
+    [],
+  );
+
   const loadOverview = useCallback(async () => {
     if (mode !== "live") return;
     const data = await fetchOverview();
@@ -147,10 +179,11 @@ export default function TaxClearancePage() {
   useEffect(() => {
     if (mode !== "live") return;
     let active = true;
-    void fetchOverview()
-      .then((data) => {
+    void Promise.all([fetchOverview(), fetchSummary(fromDate, toDate)])
+      .then(([data, summary]) => {
         if (!active) return;
         setOverview(data);
+        setPeriodSummary(summary);
         setError("");
       })
       .catch((loadErr: unknown) => {
@@ -167,7 +200,7 @@ export default function TaxClearancePage() {
     return () => {
       active = false;
     };
-  }, [fetchOverview, mode]);
+  }, [fetchOverview, fetchSummary, fromDate, mode, toDate]);
 
   async function addCertificate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -247,6 +280,28 @@ export default function TaxClearancePage() {
       setError(
         err instanceof Error ? err.message : "Certificate could not be deleted.",
       );
+    }
+  }
+
+  async function uploadDocument(certificateId: string, file: File | null) {
+    if (mode !== "live" || !file) return;
+    setError("");
+    setNotice("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch(
+        `/api/tax-clearance/certificates/${encodeURIComponent(certificateId)}/document`,
+        { method: "POST", body: formData },
+      );
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(errorMessage(payload, "PDF upload failed."));
+      }
+      setNotice("ITF263 PDF attached.");
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "PDF upload failed.");
     }
   }
 
@@ -523,6 +578,28 @@ export default function TaxClearancePage() {
                     <td>
                       {mode === "live" ? (
                         <div className="detail-action-row">
+                          <label className="button button-table button-secondary">
+                            <Upload size={13} />
+                            <span>{cert.has_document ? "Replace PDF" : "Upload PDF"}</span>
+                            <input
+                              accept="application/pdf,.pdf"
+                              hidden
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] ?? null;
+                                e.target.value = "";
+                                void uploadDocument(cert.id, file);
+                              }}
+                              type="file"
+                            />
+                          </label>
+                          {cert.has_document && (
+                            <a
+                              className="button button-table button-secondary"
+                              href={`/api/tax-clearance/certificates/${encodeURIComponent(cert.id)}/document`}
+                            >
+                              <Download size={13} /> PDF
+                            </a>
+                          )}
                           {cert.status === "active" && (
                             <button
                               className="button button-table button-secondary"
@@ -675,10 +752,75 @@ export default function TaxClearancePage() {
         )}
       </section>
 
+      {mode === "live" && (
+        <section className="panel directory-panel">
+          <div className="panel-heading">
+            <div>
+              <div className="eyebrow">TARMS RETURN PREP · PROVISIONAL</div>
+              <h2>Period sales &amp; tax summary</h2>
+            </div>
+            <span className="table-caption">
+              Aggregated from stored receipts (not ZIMRA-verified)
+            </span>
+          </div>
+          <div className="form-grid">
+            <label className="form-field">
+              <span>From date</span>
+              <input
+                onChange={(e) => setFromDate(e.target.value)}
+                type="date"
+                value={fromDate}
+              />
+            </label>
+            <label className="form-field">
+              <span>To date</span>
+              <input
+                onChange={(e) => setToDate(e.target.value)}
+                type="date"
+                value={toDate}
+              />
+            </label>
+          </div>
+          {!periodSummary || periodSummary.currencies.length === 0 ? (
+            <EmptyState
+              description="No receipts recorded in this date range."
+              title="No period activity"
+            />
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Currency</th>
+                    <th>Total receipts</th>
+                    <th>Queued</th>
+                    <th>Accepted</th>
+                    <th>Gross sales</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {periodSummary.currencies.map((row) => (
+                    <tr key={row.currency}>
+                      <td className="table-main-cell">{row.currency}</td>
+                      <td>{row.receipt_count}</td>
+                      <td>{row.queued_count}</td>
+                      <td>{row.accepted_count}</td>
+                      <td className="amount-cell">
+                        {row.currency} {row.gross_sales}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
       <ScenarioNote>
-        Module 2 (Tax Clearance v1) tracks ITF263 certificate expiry and compliance
-        deadlines locally. It does not file returns or request certificates from
-        ZIMRA TaRMS.
+        Module 2 (Tax Clearance) tracks ITF263 certificates, PDF uploads,
+        compliance deadlines, and provisional sales/tax summaries locally. It
+        does not file returns or request certificates from ZIMRA TaRMS.
       </ScenarioNote>
     </>
   );
