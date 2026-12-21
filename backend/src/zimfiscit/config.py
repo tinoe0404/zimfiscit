@@ -37,6 +37,8 @@ class Settings:
     smtp_username: str | None = None
     smtp_password: str | None = field(default=None, repr=False)
     smtp_use_tls: bool = True
+    rate_limit_auth_per_minute: int = 20
+    rate_limit_api_per_minute: int = 120
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -153,6 +155,22 @@ class Settings:
             raise ConfigurationError("SMTP_USE_TLS must be true or false")
         smtp_use_tls = smtp_use_tls_raw == "true"
 
+        try:
+            rate_limit_auth_per_minute = int(
+                values.get("RATE_LIMIT_AUTH_PER_MINUTE", "20").strip()
+            )
+            rate_limit_api_per_minute = int(
+                values.get("RATE_LIMIT_API_PER_MINUTE", "120").strip()
+            )
+        except ValueError as error:
+            raise ConfigurationError(
+                "RATE_LIMIT_*_PER_MINUTE must be non-negative integers"
+            ) from error
+        if rate_limit_auth_per_minute < 0 or rate_limit_api_per_minute < 0:
+            raise ConfigurationError(
+                "RATE_LIMIT_*_PER_MINUTE must be non-negative integers"
+            )
+
         return cls(
             environment=environment,
             database_url=database_url,
@@ -172,4 +190,6 @@ class Settings:
             smtp_username=smtp_username,
             smtp_password=smtp_password,
             smtp_use_tls=smtp_use_tls,
+            rate_limit_auth_per_minute=rate_limit_auth_per_minute,
+            rate_limit_api_per_minute=rate_limit_api_per_minute,
         )

@@ -7,18 +7,23 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from zimfiscit.api import router as api_router
-from zimfiscit.config import Settings
+from zimfiscit.config import AppEnvironment, Settings
 from zimfiscit.observability import (
     ApiError,
     RequestContextMiddleware,
     configure_logging,
     request_id_context,
+)
+from zimfiscit.security import (
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+    SlidingWindowRateLimiter,
 )
 
 
@@ -106,6 +111,19 @@ def create_app(
     app = FastAPI(title="Zimfiscit Fiscal Gateway", lifespan=lifespan)
     app.state.settings = settings
     app.state.session_factory = session_factory
+    auth_limit = settings.rate_limit_auth_per_minute if settings else 20
+    api_limit = settings.rate_limit_api_per_minute if settings else 120
+    enable_hsts = settings is not None and settings.environment in {
+        AppEnvironment.STAGING,
+        AppEnvironment.PRODUCTION,
+    }
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=SlidingWindowRateLimiter(),
+        auth_limit_per_minute=auth_limit,
+        api_limit_per_minute=api_limit,
+    )
+    app.add_middleware(SecurityHeadersMiddleware, enable_hsts=enable_hsts)
     app.add_middleware(RequestContextMiddleware)
     register_exception_handlers(app)
     app.include_router(api_router)
@@ -122,6 +140,16 @@ def create_app(
                 status_code=503,
                 content={"status": "not_ready", "reason": "configuration_not_loaded"},
             )
+        sessions = getattr(request.app.state, "session_factory", None)
+        if sessions is not None:
+            try:
+                with sessions() as session:
+                    session.execute(text("SELECT 1"))
+            except Exception:
+                return JSONResponse(
+                    status_code=503,
+                    content={"status": "not_ready", "reason": "database_unavailable"},
+                )
         return JSONResponse(
             status_code=200,
             content={
