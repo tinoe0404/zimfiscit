@@ -31,6 +31,12 @@ class Settings:
     fdms_timeout_seconds: float = 30.0
     fdms_client_cert: str | None = field(default=None, repr=False)
     fdms_client_key: str | None = field(default=None, repr=False)
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_from: str = "alerts@zimfiscit.local"
+    smtp_username: str | None = None
+    smtp_password: str | None = field(default=None, repr=False)
+    smtp_use_tls: bool = True
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -132,6 +138,21 @@ class Settings:
                 "FDMS_CLIENT_CERT and FDMS_CLIENT_KEY must be provided together"
             )
 
+        smtp_host = values.get("SMTP_HOST", "").strip() or None
+        try:
+            smtp_port = int(values.get("SMTP_PORT", "587").strip())
+        except ValueError as error:
+            raise ConfigurationError("SMTP_PORT must be a positive integer") from error
+        if smtp_port <= 0 or smtp_port > 65535:
+            raise ConfigurationError("SMTP_PORT must be between 1 and 65535")
+        smtp_from = values.get("SMTP_FROM", "alerts@zimfiscit.local").strip()
+        smtp_username = values.get("SMTP_USERNAME", "").strip() or None
+        smtp_password = values.get("SMTP_PASSWORD", "").strip() or None
+        smtp_use_tls_raw = values.get("SMTP_USE_TLS", "true").strip().lower()
+        if smtp_use_tls_raw not in {"true", "false"}:
+            raise ConfigurationError("SMTP_USE_TLS must be true or false")
+        smtp_use_tls = smtp_use_tls_raw == "true"
+
         return cls(
             environment=environment,
             database_url=database_url,
@@ -145,4 +166,10 @@ class Settings:
             fdms_timeout_seconds=fdms_timeout_seconds,
             fdms_client_cert=fdms_client_cert,
             fdms_client_key=fdms_client_key,
+            smtp_host=smtp_host,
+            smtp_port=smtp_port,
+            smtp_from=smtp_from,
+            smtp_username=smtp_username,
+            smtp_password=smtp_password,
+            smtp_use_tls=smtp_use_tls,
         )

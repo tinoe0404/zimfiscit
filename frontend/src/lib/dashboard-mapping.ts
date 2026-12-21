@@ -984,6 +984,10 @@ function parseFiscalDayUiRecord(item: unknown): FiscalDay {
   };
 }
 
+export function parseFiscalDayData(value: unknown): FiscalDay {
+  return parseFiscalDayUiRecord(value);
+}
+
 export function parseFiscalDayPageData(value: unknown): {
   items: FiscalDay[];
   nextCursor: string | null;

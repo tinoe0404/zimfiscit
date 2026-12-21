@@ -2173,3 +2173,97 @@ def test_dashboard_signup_creates_account_and_business_and_rejects_conflicts() -
             assert no_secret.json()["code"] == "INVALID_DASHBOARD_CLIENT"
 
     asyncio.run(scenario())
+
+
+def test_local_fiscal_day_open_and_close_transitions() -> None:
+    sessions, business, other_business, device, keys = _setup()
+    with sessions.begin() as session:
+        blocked = Device(
+            business_id=business.id,
+            environment="test",
+            zimra_device_id=20099,
+            serial_no="BLOCKED-1",
+            model_name="Server",
+            model_version="v1",
+            status="blocked",
+        )
+        session.add(blocked)
+        session.flush()
+        blocked_id = blocked.id
+
+    business_key = keys.issue(
+        business_id=business.id,
+        name="ERP",
+        scope=ApiKeyScope.BUSINESS,
+    )
+    other_key = keys.issue(
+        business_id=other_business.id,
+        name="Other ERP",
+        scope=ApiKeyScope.BUSINESS,
+    )
+    app = create_app(session_factory=sessions)
+    auth = f"Bearer {business_key.token}"
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            opened = await client.post(
+                f"/api/v1/devices/{device.id}/fiscal-day/open",
+                headers={"Authorization": auth},
+            )
+            assert opened.status_code == 201
+            day1 = opened.json()
+            assert day1["fiscal_day_no"] == 1
+            assert day1["status"] == "Opened"
+            assert day1["opened_at_local"] is not None
+            assert day1["closed_at_local"] is None
+            assert day1["counters_provisional"] is True
+
+            dup_open = await client.post(
+                f"/api/v1/devices/{device.id}/fiscal-day/open",
+                headers={"Authorization": auth},
+            )
+            assert dup_open.status_code == 409
+            assert dup_open.json()["code"] == "FISCAL_DAY_ALREADY_OPEN"
+
+            closed = await client.post(
+                f"/api/v1/devices/{device.id}/fiscal-day/close",
+                headers={"Authorization": auth},
+            )
+            assert closed.status_code == 200
+            day1_closed = closed.json()
+            assert day1_closed["status"] == "Closed"
+            assert day1_closed["closed_at_local"] is not None
+
+            close_again = await client.post(
+                f"/api/v1/devices/{device.id}/fiscal-day/close",
+                headers={"Authorization": auth},
+            )
+            assert close_again.status_code == 409
+            assert close_again.json()["code"] == "FISCAL_DAY_NOT_OPEN"
+
+            reopened = await client.post(
+                f"/api/v1/devices/{device.id}/fiscal-day/open",
+                headers={"Authorization": auth},
+            )
+            assert reopened.status_code == 201
+            assert reopened.json()["fiscal_day_no"] == 2
+            assert reopened.json()["status"] == "Opened"
+
+            blocked_open = await client.post(
+                f"/api/v1/devices/{blocked_id}/fiscal-day/open",
+                headers={"Authorization": auth},
+            )
+            assert blocked_open.status_code == 409
+            assert blocked_open.json()["code"] == "DEVICE_STATE_INVALID"
+
+            foreign_close = await client.post(
+                f"/api/v1/devices/{device.id}/fiscal-day/close",
+                headers={"Authorization": f"Bearer {other_key.token}"},
+            )
+            assert foreign_close.status_code == 404
+            assert foreign_close.json()["code"] == "DEVICE_NOT_FOUND"
+
+    asyncio.run(scenario())

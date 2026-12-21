@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -29,11 +30,19 @@ from zimfiscit.accounts import (
     AccountLinkError,
     AccountService,
 )
+from zimfiscit.alert_delivery import (
+    ALLOWED_WEBHOOK_EVENTS,
+    AlertDeliveryService,
+    generate_webhook_secret,
+)
 from zimfiscit.api_keys import ApiKeyPrincipal, ApiKeyRecord, ApiKeyScope, ApiKeyService
+from zimfiscit.audit import record_audit_log
 from zimfiscit.config import Settings
 from zimfiscit.dashboard_auth import authenticate_dashboard_token
 from zimfiscit.models import (
     Alert,
+    AlertContact,
+    AuditLog,
     Business,
     Device,
     DeviceTax,
@@ -43,6 +52,8 @@ from zimfiscit.models import (
     ReceiptLine,
     ReceiptPayment,
     ReceiptTax,
+    WebhookDelivery,
+    WebhookEndpoint,
 )
 from zimfiscit.observability import ApiError
 from zimfiscit.receipt_service import (
@@ -265,6 +276,59 @@ class AlertResponse(BaseModel):
 class AlertPageResponse(BaseModel):
     items: list[AlertResponse]
     next_cursor: str | None
+
+
+class AlertContactCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: StrictStr = Field(default="email", min_length=1, max_length=16)
+    address: StrictStr = Field(min_length=3, max_length=320)
+
+
+class AlertContactResponse(BaseModel):
+    id: UUID
+    channel: str
+    address: str
+    active: bool
+
+
+class WebhookEndpointCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: StrictStr = Field(min_length=8, max_length=2000)
+    events: list[StrictStr] = Field(min_length=1, max_length=10)
+
+
+class WebhookEndpointResponse(BaseModel):
+    id: UUID
+    url: str
+    events: list[str]
+    active: bool
+
+
+class WebhookEndpointCreatedResponse(WebhookEndpointResponse):
+    secret: str
+
+
+class WebhookDeliveryResponse(BaseModel):
+    id: UUID
+    endpoint_id: UUID
+    event: str
+    status: str
+    attempts: int
+    last_response_code: int | None
+    next_attempt_at: datetime | None
+    created_at: datetime
+
+
+class AuditLogResponse(BaseModel):
+    id: UUID
+    at: datetime
+    actor_type: str
+    actor_id: str
+    action: str
+    device_id: UUID | None
+    details: dict[str, object] | None
 
 
 class ReceiptSummaryResponse(BaseModel):
@@ -1451,6 +1515,137 @@ def get_current_fiscal_day(
         return _fiscal_day_summaries(session, [(fiscal_day, device)])[0]
 
 
+def _scoped_device_for_update(
+    session: Session,
+    *,
+    device_id: UUID,
+    principal: ApiKeyPrincipal,
+) -> Device:
+    statement = select(Device).where(
+        Device.id == device_id,
+        Device.business_id == principal.business_id,
+    )
+    if principal.device_id is not None:
+        statement = statement.where(Device.id == principal.device_id)
+    device = session.scalar(statement.with_for_update())
+    if device is None:
+        raise _device_not_found()
+    return device
+
+
+@router.post(
+    "/devices/{device_id}/fiscal-day/open",
+    status_code=201,
+    response_model=FiscalDaySummaryResponse,
+)
+def open_local_fiscal_day(
+    device_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> FiscalDaySummaryResponse:
+    with sessions.begin() as session:
+        device = _scoped_device_for_update(
+            session, device_id=device_id, principal=principal
+        )
+        if device.status in (DeviceStatus.BLOCKED.value, DeviceStatus.ERROR.value):
+            raise ApiError(
+                status_code=409,
+                code="DEVICE_STATE_INVALID",
+                title="Device cannot open a fiscal day",
+                detail=(
+                    f"A device in status '{device.status}' cannot open a fiscal day."
+                ),
+            )
+
+        existing_open = session.scalar(
+            select(FiscalDay)
+            .where(
+                FiscalDay.device_id == device.id,
+                FiscalDay.status != FiscalDayStatus.CLOSED.value,
+            )
+            .limit(1)
+        )
+        if existing_open is not None:
+            raise ApiError(
+                status_code=409,
+                code="FISCAL_DAY_ALREADY_OPEN",
+                title="Fiscal day is already open",
+                detail=(
+                    f"Fiscal day {existing_open.fiscal_day_no} is currently "
+                    f"'{existing_open.status}' and must be closed first."
+                ),
+            )
+
+        max_day_no = session.scalar(
+            select(func.max(FiscalDay.fiscal_day_no)).where(
+                FiscalDay.device_id == device.id
+            )
+        )
+        next_day_no = max(max_day_no or 0, device.current_fiscal_day_no or 0) + 1
+        now_local = _harare_now_local()
+
+        fiscal_day = FiscalDay(
+            device_id=device.id,
+            fiscal_day_no=next_day_no,
+            status=FiscalDayStatus.OPENED.value,
+            opened_at_local=now_local,
+        )
+        session.add(fiscal_day)
+        device.current_fiscal_day_no = next_day_no
+        device.day_open_time_local = now_local.time()
+        session.flush()
+        return _fiscal_day_summaries(session, [(fiscal_day, device)])[0]
+
+
+@router.post(
+    "/devices/{device_id}/fiscal-day/close",
+    response_model=FiscalDaySummaryResponse,
+)
+def close_local_fiscal_day(
+    device_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> FiscalDaySummaryResponse:
+    with sessions.begin() as session:
+        device = _scoped_device_for_update(
+            session, device_id=device_id, principal=principal
+        )
+        fiscal_day = session.scalar(
+            select(FiscalDay)
+            .where(
+                FiscalDay.device_id == device.id,
+                FiscalDay.status != FiscalDayStatus.CLOSED.value,
+            )
+            .with_for_update()
+        )
+        if fiscal_day is None:
+            raise ApiError(
+                status_code=409,
+                code="FISCAL_DAY_NOT_OPEN",
+                title="No open fiscal day",
+                detail="This device has no open fiscal day to close.",
+            )
+        if fiscal_day.status not in (
+            FiscalDayStatus.OPENED.value,
+            FiscalDayStatus.CLOSE_FAILED.value,
+        ):
+            raise ApiError(
+                status_code=409,
+                code="FISCAL_DAY_TRANSITION_CONFLICT",
+                title="Fiscal day cannot be closed",
+                detail=(
+                    f"Fiscal day {fiscal_day.fiscal_day_no} in status "
+                    f"'{fiscal_day.status}' cannot be closed locally."
+                ),
+            )
+
+        fiscal_day.status = FiscalDayStatus.CLOSED.value
+        fiscal_day.closed_at_local = _harare_now_local()
+        fiscal_day.closing_error_code = None
+        session.flush()
+        return _fiscal_day_summaries(session, [(fiscal_day, device)])[0]
+
+
 @router.get("/fiscal-days", response_model=FiscalDayPageResponse)
 def list_fiscal_days(
     principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
@@ -1726,17 +1921,38 @@ def acknowledge_alert(
     principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
     sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
 ) -> AlertResponse:
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
     with sessions.begin() as session:
         alert = session.scalar(
             _scoped_alert_statement(alert_id, principal).with_for_update(of=Alert)
         )
         if alert is None:
             raise _alert_not_found()
+        transitioned = False
         if alert.status == AlertStatus.OPEN.value:
             alert.status = AlertStatus.ACKNOWLEDGED.value
             alert.acknowledged_at = datetime.now(UTC)
+            transitioned = True
         elif alert.status != AlertStatus.ACKNOWLEDGED.value:
             raise _alert_transition_conflict("acknowledged", alert.status)
+        if transitioned:
+            record_audit_log(
+                session,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                action="alert.acknowledged",
+                device_id=alert.device_id,
+                details={"alert_id": str(alert.id), "type": alert.type},
+            )
+            device = session.get(Device, alert.device_id)
+            if device is not None:
+                AlertDeliveryService(sessions).enqueue_alert_webhooks(
+                    session,
+                    alert=alert,
+                    device=device,
+                    event="alert.acknowledged",
+                )
         session.flush()
         return _alert_response(alert)
 
@@ -1747,19 +1963,343 @@ def resolve_alert(
     principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
     sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
 ) -> AlertResponse:
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
     with sessions.begin() as session:
         alert = session.scalar(
             _scoped_alert_statement(alert_id, principal).with_for_update(of=Alert)
         )
         if alert is None:
             raise _alert_not_found()
+        transitioned = False
         if alert.status == AlertStatus.ACKNOWLEDGED.value:
             alert.status = AlertStatus.RESOLVED.value
             alert.resolved_at = datetime.now(UTC)
+            transitioned = True
         elif alert.status != AlertStatus.RESOLVED.value:
             raise _alert_transition_conflict("resolved", alert.status)
+        if transitioned:
+            record_audit_log(
+                session,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                action="alert.resolved",
+                device_id=alert.device_id,
+                details={"alert_id": str(alert.id), "type": alert.type},
+            )
+            device = session.get(Device, alert.device_id)
+            if device is not None:
+                AlertDeliveryService(sessions).enqueue_alert_webhooks(
+                    session,
+                    alert=alert,
+                    device=device,
+                    event="alert.resolved",
+                )
         session.flush()
         return _alert_response(alert)
+
+
+@router.get("/alert-contacts", response_model=list[AlertContactResponse])
+def list_alert_contacts(
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> list[AlertContactResponse]:
+    _require_business_scope(principal)
+    with sessions() as session:
+        contacts = session.scalars(
+            select(AlertContact)
+            .where(AlertContact.business_id == principal.business_id)
+            .order_by(AlertContact.address)
+        ).all()
+        return [
+            AlertContactResponse(
+                id=contact.id,
+                channel=contact.channel,
+                address=contact.address,
+                active=contact.active,
+            )
+            for contact in contacts
+        ]
+
+
+@router.post(
+    "/alert-contacts",
+    status_code=201,
+    response_model=AlertContactResponse,
+)
+def create_alert_contact(
+    body: AlertContactCreateRequest,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> AlertContactResponse:
+    _require_business_scope(principal)
+    channel = body.channel.strip().lower()
+    if channel != "email":
+        raise ApiError(
+            status_code=422,
+            code="INVALID_ALERT_CONTACT",
+            title="Alert contact is invalid",
+            detail="Only the 'email' alert contact channel is supported.",
+            field="channel",
+        )
+    address = body.address.strip().lower()
+    if "@" not in address or "." not in address.partition("@")[2]:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_ALERT_CONTACT",
+            title="Alert contact is invalid",
+            detail="Enter a valid email address.",
+            field="address",
+        )
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        contact = AlertContact(
+            business_id=principal.business_id,
+            channel=channel,
+            address=address,
+            active=True,
+        )
+        session.add(contact)
+        session.flush()
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="alert_contact.created",
+            details={"contact_id": str(contact.id), "channel": channel},
+        )
+        return AlertContactResponse(
+            id=contact.id,
+            channel=contact.channel,
+            address=contact.address,
+            active=contact.active,
+        )
+
+
+@router.delete("/alert-contacts/{contact_id}", status_code=204)
+def delete_alert_contact(
+    contact_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> Response:
+    _require_business_scope(principal)
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        contact = session.scalar(
+            select(AlertContact).where(
+                AlertContact.id == contact_id,
+                AlertContact.business_id == principal.business_id,
+            )
+        )
+        if contact is None:
+            raise ApiError(
+                status_code=404,
+                code="ALERT_CONTACT_NOT_FOUND",
+                title="Alert contact not found",
+                detail="The alert contact is not available to this business.",
+            )
+        session.delete(contact)
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="alert_contact.deleted",
+            details={"contact_id": str(contact_id)},
+        )
+    return Response(status_code=204)
+
+
+@router.get("/webhook-endpoints", response_model=list[WebhookEndpointResponse])
+def list_webhook_endpoints(
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> list[WebhookEndpointResponse]:
+    _require_business_scope(principal)
+    with sessions() as session:
+        endpoints = session.scalars(
+            select(WebhookEndpoint)
+            .where(WebhookEndpoint.business_id == principal.business_id)
+            .order_by(WebhookEndpoint.url)
+        ).all()
+        return [
+            WebhookEndpointResponse(
+                id=endpoint.id,
+                url=endpoint.url,
+                events=list(endpoint.events),
+                active=endpoint.active,
+            )
+            for endpoint in endpoints
+        ]
+
+
+@router.post(
+    "/webhook-endpoints",
+    status_code=201,
+    response_model=WebhookEndpointCreatedResponse,
+)
+def create_webhook_endpoint(
+    body: WebhookEndpointCreateRequest,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> WebhookEndpointCreatedResponse:
+    _require_business_scope(principal)
+    url = body.url.strip()
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_WEBHOOK_URL",
+            title="Webhook URL is invalid",
+            detail="Webhook URL must use http or https with a valid host.",
+            field="url",
+        )
+    events = [event.strip() for event in body.events]
+    if not events or any(event not in ALLOWED_WEBHOOK_EVENTS for event in events):
+        raise ApiError(
+            status_code=422,
+            code="INVALID_WEBHOOK_EVENTS",
+            title="Webhook events are invalid",
+            detail=(
+                "Events must be chosen from: "
+                + ", ".join(sorted(ALLOWED_WEBHOOK_EVENTS))
+            ),
+            field="events",
+        )
+
+    plaintext_secret, secret_hash = generate_webhook_secret()
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        endpoint = WebhookEndpoint(
+            business_id=principal.business_id,
+            url=url,
+            secret_hash=secret_hash,
+            events=list(dict.fromkeys(events)),
+            active=True,
+        )
+        session.add(endpoint)
+        session.flush()
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="webhook_endpoint.created",
+            details={"endpoint_id": str(endpoint.id), "events": endpoint.events},
+        )
+        return WebhookEndpointCreatedResponse(
+            id=endpoint.id,
+            url=endpoint.url,
+            events=list(endpoint.events),
+            active=endpoint.active,
+            secret=plaintext_secret,
+        )
+
+
+@router.delete("/webhook-endpoints/{endpoint_id}", status_code=204)
+def delete_webhook_endpoint(
+    endpoint_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> Response:
+    _require_business_scope(principal)
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        endpoint = session.scalar(
+            select(WebhookEndpoint).where(
+                WebhookEndpoint.id == endpoint_id,
+                WebhookEndpoint.business_id == principal.business_id,
+            )
+        )
+        if endpoint is None:
+            raise ApiError(
+                status_code=404,
+                code="WEBHOOK_ENDPOINT_NOT_FOUND",
+                title="Webhook endpoint not found",
+                detail="The webhook endpoint is not available to this business.",
+            )
+        session.delete(endpoint)
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="webhook_endpoint.deleted",
+            details={"endpoint_id": str(endpoint_id)},
+        )
+    return Response(status_code=204)
+
+
+@router.get("/webhook-deliveries", response_model=list[WebhookDeliveryResponse])
+def list_webhook_deliveries(
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[WebhookDeliveryResponse]:
+    _require_business_scope(principal)
+    with sessions() as session:
+        deliveries = session.scalars(
+            select(WebhookDelivery)
+            .join(
+                WebhookEndpoint,
+                WebhookDelivery.endpoint_id == WebhookEndpoint.id,
+            )
+            .where(WebhookEndpoint.business_id == principal.business_id)
+            .order_by(WebhookDelivery.created_at.desc())
+            .limit(limit)
+        ).all()
+        return [
+            WebhookDeliveryResponse(
+                id=delivery.id,
+                endpoint_id=delivery.endpoint_id,
+                event=delivery.event,
+                status=delivery.status,
+                attempts=delivery.attempts,
+                last_response_code=delivery.last_response_code,
+                next_attempt_at=_utc_datetime(delivery.next_attempt_at)
+                if delivery.next_attempt_at is not None
+                else None,
+                created_at=_utc_datetime(delivery.created_at),
+            )
+            for delivery in deliveries
+        ]
+
+
+@router.get("/audit-logs", response_model=list[AuditLogResponse])
+def list_audit_logs(
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[AuditLogResponse]:
+    _require_business_scope(principal)
+    with sessions() as session:
+        business_device_ids = select(Device.id).where(
+            Device.business_id == principal.business_id
+        )
+        logs = session.scalars(
+            select(AuditLog)
+            .where(
+                or_(
+                    AuditLog.device_id.in_(business_device_ids),
+                    AuditLog.actor_id == str(principal.business_id),
+                )
+            )
+            .order_by(AuditLog.at.desc())
+            .limit(limit)
+        ).all()
+        return [
+            AuditLogResponse(
+                id=entry.id,
+                at=_utc_datetime(entry.at),
+                actor_type=entry.actor_type,
+                actor_id=entry.actor_id,
+                action=entry.action,
+                device_id=entry.device_id,
+                details=entry.details,
+            )
+            for entry in logs
+        ]
 
 
 @router.get("/receipts", response_model=ReceiptPageResponse)

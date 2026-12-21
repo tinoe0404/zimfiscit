@@ -84,7 +84,7 @@ export default function FiscalDaysPage() {
         description={
           mode === "local-demo"
             ? "Review open/closed day states and explore the operator workflow."
-            : "Review stored fiscal-day status and receipt counts. Live actions are not enabled."
+            : "Manage local fiscal-day state and review stored receipt counts. FDMS close/reporting remains disabled."
         }
       />
       {error && !selected && (
@@ -170,9 +170,8 @@ export default function FiscalDaysPage() {
                           : formatMoney(fiscalDay.totalAmount, fiscalDay.currency)}
                       </td>
                       <td>
-                        {mode === "live" ? (
-                          <span className="muted-cell">Read only</span>
-                        ) : device.fiscalDayStatus === "Open" ? (
+                        {device.fiscalDayStatus === "Open" ||
+                        device.fiscalDayStatus === "Failed" ? (
                           <button
                             className="button button-table button-danger-quiet"
                             onClick={() => {
@@ -183,7 +182,8 @@ export default function FiscalDaysPage() {
                           >
                             <Square size={14} /> Close day
                           </button>
-                        ) : device.fiscalDayStatus === "Closed" ? (
+                        ) : device.fiscalDayStatus === "Closed" ||
+                          device.fiscalDayStatus === "Not opened" ? (
                           <button
                             className="button button-table button-secondary"
                             onClick={() => {
@@ -272,10 +272,10 @@ export default function FiscalDaysPage() {
       <ScenarioNote>
         {mode === "local-demo"
           ? "Opening or closing a demo day only changes local sample state. Real fiscal-day actions require verified signing, server communication, and an eligible device."
-          : "Fiscal-day status and counts are stored backend data. Totals and live open/close operations are not available in this integration."}
+          : "Opening or closing a fiscal day updates local backend state only. No FDMS close report or signature is submitted to ZIMRA."}
       </ScenarioNote>
 
-      {mode === "local-demo" && selected && (
+      {selected && (
         <div className="modal-backdrop" onMouseDown={() => !busy && setSelected(null)}>
           <section
             aria-labelledby="fiscal-action-title"
@@ -288,13 +288,21 @@ export default function FiscalDaysPage() {
               {selected.action === "open" ? <Play size={20} /> : <Square size={20} />}
             </div>
             <h2 id="fiscal-action-title">
-              {selected.action === "open" ? "Open demo fiscal day?" : "Close demo fiscal day?"}
+              {selected.action === "open"
+                ? mode === "local-demo"
+                  ? "Open demo fiscal day?"
+                  : "Open local fiscal day?"
+                : mode === "local-demo"
+                  ? "Close demo fiscal day?"
+                  : "Close local fiscal day?"}
             </h2>
             <p>
               {selected.device.businessName} · {selected.device.name}
             </p>
             <ScenarioNote>
-              This is a local simulation. No fiscal report will be signed or submitted.
+              {mode === "local-demo"
+                ? "This is a local simulation. No fiscal report will be signed or submitted."
+                : "This updates local fiscal-day state only. No FDMS report will be signed or submitted to ZIMRA."}
             </ScenarioNote>
             {error && <div className="form-error" role="alert">{error}</div>}
             <div className="modal-actions">
@@ -312,7 +320,13 @@ export default function FiscalDaysPage() {
                 onClick={() => void confirmAction()}
                 type="button"
               >
-                {busy ? "Simulating…" : "Confirm demo action"}
+                {busy
+                  ? mode === "local-demo"
+                    ? "Simulating…"
+                    : "Updating…"
+                  : mode === "local-demo"
+                    ? "Confirm demo action"
+                    : "Confirm local action"}
                 <Check size={16} />
               </button>
             </div>

@@ -23,6 +23,7 @@ import {
   parseAlertPageData,
   parseDashboardData,
   parseDeviceDetailData,
+  parseFiscalDayData,
   parseFiscalDayPageData,
   parseReceiptPageData,
 } from "@/lib/dashboard-mapping";
@@ -287,13 +288,57 @@ export function DashboardProvider({
   );
   const performFiscalDayAction = useCallback(
     async (deviceId: string, action: "open" | "close") => {
-      if (mode !== "local-demo") {
-        throw new Error("Fiscal-day actions are not available in live mode.");
+      if (mode === "local-demo") {
+        await service.performFiscalDayAction(deviceId, action);
+        refresh();
+        setNotice(
+          `Demo fiscal day ${action === "open" ? "opened" : "closed"}. No request was sent to ZIMRA.`,
+        );
+        return;
       }
-      await service.performFiscalDayAction(deviceId, action);
-      refresh();
+      const response = await fetch(
+        `/api/fiscal-days/${encodeURIComponent(deviceId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        },
+      );
+      const result = await readJson(response);
+      if (!response.ok) {
+        const message =
+          typeof result === "object" &&
+          result !== null &&
+          !Array.isArray(result) &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : "The fiscal-day action could not be completed.";
+        throw new Error(message);
+      }
+      const updatedDay = parseFiscalDayData(result);
+      setData((current) => {
+        const existingIndex = current.fiscalDays.findIndex(
+          (day) => day.id === updatedDay.id,
+        );
+        const fiscalDays =
+          existingIndex >= 0
+            ? current.fiscalDays.map((day) =>
+                day.id === updatedDay.id ? updatedDay : day,
+              )
+            : [updatedDay, ...current.fiscalDays];
+        return {
+          ...current,
+          devices: current.devices.map((device) =>
+            device.id === deviceId
+              ? { ...device, fiscalDayStatus: updatedDay.status }
+              : device,
+          ),
+          fiscalDays,
+        };
+      });
       setNotice(
-        `Demo fiscal day ${action === "open" ? "opened" : "closed"}. No request was sent to ZIMRA.`,
+        `Local fiscal day ${action === "open" ? "opened" : "closed"}. Not submitted to ZIMRA.`,
       );
     },
     [mode, refresh, service],

@@ -579,6 +579,30 @@ export async function getFiscalDayPage(
   };
 }
 
+export async function performFiscalDayAction(
+  subject: string,
+  deviceId: string,
+  action: "open" | "close",
+): Promise<ReturnType<typeof mapFiscalDaySummary>> {
+  assertUuid(deviceId, "device");
+  const [day, business, devices] = await Promise.all([
+    backendRequest(
+      subject,
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/fiscal-day/${action}`,
+      parseFiscalDayApiRecord,
+      "POST",
+    ),
+    getBusiness(subject),
+    getDevices(subject),
+  ]);
+  const device = devices.find((candidate) => candidate.id === day.device_id);
+  return mapFiscalDaySummary(
+    day,
+    business.name,
+    device ? deviceLabel(device) : "Unknown device",
+  );
+}
+
 export async function changeAlertStatus(
   subject: string,
   alertId: string,

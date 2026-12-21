@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+from zimfiscit.alert_delivery import AlertDeliveryService, SmtpConfig
 from zimfiscit.alert_service import (
     AlertGenerationService,
     AlertReconciliationResult,
@@ -28,21 +29,36 @@ class AlertReconciliationWorker:
         self,
         reconciler: AlertReconciler,
         poll_seconds: float = 60.0,
+        delivery_service: AlertDeliveryService | None = None,
     ) -> None:
         if not isfinite(poll_seconds) or poll_seconds <= 0:
             raise ValueError("poll_seconds must be a positive number")
         self._reconciler = reconciler
         self._poll_seconds = poll_seconds
+        self._delivery_service = delivery_service
         self._logger = logging.getLogger("zimfiscit.alert_worker")
 
     def reconcile_once(self) -> AlertReconciliationResult:
         result = self._reconciler.reconcile_all()
+        delivery_extra: dict[str, object] = {}
+        if self._delivery_service is not None:
+            delivery = self._delivery_service.deliver_for_reconciliation(
+                result.created_alert_ids
+            )
+            delivery_extra = {
+                "webhooks_enqueued": delivery.webhooks_enqueued,
+                "webhooks_delivered": delivery.webhooks_delivered,
+                "webhooks_failed": delivery.webhooks_failed,
+                "emails_sent": delivery.emails_sent,
+                "emails_failed": delivery.emails_failed,
+            }
         self._logger.info(
             "alert_reconciliation_completed",
             extra={
                 "event": "alert_reconciliation_completed",
                 "created_alert_count": len(result.created_alert_ids),
                 "updated_alert_count": len(result.updated_alert_ids),
+                **delivery_extra,
             },
         )
         return result
@@ -72,9 +88,22 @@ def main() -> None:
         database_url = database_url.set(drivername="postgresql+psycopg")
     engine = create_engine(database_url)
     sessions = sessionmaker(engine, expire_on_commit=False)
+    smtp_config = (
+        SmtpConfig(
+            host=settings.smtp_host,
+            port=settings.smtp_port,
+            from_address=settings.smtp_from,
+            username=settings.smtp_username,
+            password=settings.smtp_password,
+            use_tls=settings.smtp_use_tls,
+        )
+        if settings.smtp_host is not None
+        else None
+    )
     worker = AlertReconciliationWorker(
         AlertGenerationService(sessions),
         poll_seconds=settings.alert_reconciliation_interval_seconds,
+        delivery_service=AlertDeliveryService(sessions, smtp_config=smtp_config),
     )
     stop_event = Event()
     logger = logging.getLogger("zimfiscit.alert_worker")
