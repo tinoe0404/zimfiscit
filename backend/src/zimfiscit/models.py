@@ -598,3 +598,67 @@ class AuditLog(Base):
     )
     details: Mapped[dict[str, object] | None] = mapped_column(JSON)
     ip: Mapped[str | None] = mapped_column(String(45))
+
+
+class TaxClearanceCertificate(Base):
+    __tablename__ = "tax_clearance_certificates"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'revoked')",
+            name="ck_tax_clearance_certificate_status",
+        ),
+        Index("ix_tax_clearance_certificates_business_id", "business_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid4
+    )
+    business_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    certificate_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    tax_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    issued_date: Mapped[date] = mapped_column(Date, nullable=False)
+    expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    verification_code: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+
+class ComplianceObligation(Base):
+    __tablename__ = "compliance_obligations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'completed')",
+            name="ck_compliance_obligation_status",
+        ),
+        Index("ix_compliance_obligations_business_id", "business_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid4
+    )
+    business_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    obligation_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    period_label: Mapped[str] = mapped_column(String(60), nullable=False)
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )

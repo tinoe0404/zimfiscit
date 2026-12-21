@@ -44,6 +44,7 @@ from zimfiscit.models import (
     AlertContact,
     AuditLog,
     Business,
+    ComplianceObligation,
     Device,
     DeviceTax,
     FiscalDay,
@@ -52,6 +53,7 @@ from zimfiscit.models import (
     ReceiptLine,
     ReceiptPayment,
     ReceiptTax,
+    TaxClearanceCertificate,
     WebhookDelivery,
     WebhookEndpoint,
 )
@@ -61,6 +63,13 @@ from zimfiscit.receipt_service import (
     ReceiptStateError,
     ReceiptSubmissionService,
     ReceiptValidationError,
+)
+from zimfiscit.tax_clearance import (
+    ALLOWED_OBLIGATION_TYPES,
+    compute_tax_clearance_warnings,
+    days_until_expiry,
+    effective_certificate_status,
+    effective_obligation_status,
 )
 from zimfiscit.validation import (
     Buyer,
@@ -329,6 +338,68 @@ class AuditLogResponse(BaseModel):
     action: str
     device_id: UUID | None
     details: dict[str, object] | None
+
+
+class TaxClearanceCertificateCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    certificate_number: StrictStr = Field(min_length=1, max_length=64)
+    tax_year: StrictInt = Field(ge=2020, le=2100)
+    issued_date: date
+    expiry_date: date
+    verification_code: StrictStr | None = Field(default=None, max_length=100)
+    notes: StrictStr | None = Field(default=None, max_length=1000)
+
+
+class TaxClearanceCertificateResponse(BaseModel):
+    id: UUID
+    certificate_number: str
+    tax_year: int
+    issued_date: date
+    expiry_date: date
+    verification_code: str | None
+    status: str
+    effective_status: str
+    days_until_expiry: int
+    notes: str | None
+    created_at: datetime
+
+
+class ComplianceObligationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    obligation_type: StrictStr = Field(min_length=1, max_length=40)
+    title: StrictStr = Field(min_length=1, max_length=200)
+    period_label: StrictStr = Field(min_length=1, max_length=60)
+    due_date: date
+    notes: StrictStr | None = Field(default=None, max_length=1000)
+
+
+class ComplianceObligationResponse(BaseModel):
+    id: UUID
+    obligation_type: str
+    title: str
+    period_label: str
+    due_date: date
+    status: str
+    effective_status: str
+    completed_at: datetime | None
+    notes: str | None
+    created_at: datetime
+
+
+class TaxClearanceWarningResponse(BaseModel):
+    code: str
+    severity: str
+    title: str
+    detail: str
+
+
+class TaxClearanceOverviewResponse(BaseModel):
+    as_of: date
+    certificates: list[TaxClearanceCertificateResponse]
+    obligations: list[ComplianceObligationResponse]
+    warnings: list[TaxClearanceWarningResponse]
 
 
 class ReceiptSummaryResponse(BaseModel):
@@ -2503,3 +2574,346 @@ def create_receipt(
             202 if result.status in {"queued", "signed", "submitting"} else 200
         )
         return _receipt_detail(session, receipt, fiscal_day_no)
+
+
+def _tax_certificate_response(
+    cert: TaxClearanceCertificate, *, today: date
+) -> TaxClearanceCertificateResponse:
+    return TaxClearanceCertificateResponse(
+        id=cert.id,
+        certificate_number=cert.certificate_number,
+        tax_year=cert.tax_year,
+        issued_date=cert.issued_date,
+        expiry_date=cert.expiry_date,
+        verification_code=cert.verification_code,
+        status=cert.status,
+        effective_status=effective_certificate_status(cert, today=today),
+        days_until_expiry=days_until_expiry(cert, today=today),
+        notes=cert.notes,
+        created_at=_utc_datetime(cert.created_at),
+    )
+
+
+def _compliance_obligation_response(
+    obligation: ComplianceObligation, *, today: date
+) -> ComplianceObligationResponse:
+    return ComplianceObligationResponse(
+        id=obligation.id,
+        obligation_type=obligation.obligation_type,
+        title=obligation.title,
+        period_label=obligation.period_label,
+        due_date=obligation.due_date,
+        status=obligation.status,
+        effective_status=effective_obligation_status(obligation, today=today),
+        completed_at=(
+            _utc_datetime(obligation.completed_at)
+            if obligation.completed_at is not None
+            else None
+        ),
+        notes=obligation.notes,
+        created_at=_utc_datetime(obligation.created_at),
+    )
+
+
+@router.get("/tax-clearance", response_model=TaxClearanceOverviewResponse)
+def get_tax_clearance_overview(
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> TaxClearanceOverviewResponse:
+    _require_business_scope(principal)
+    today = _harare_now_local().date()
+    with sessions() as session:
+        certs = list(
+            session.scalars(
+                select(TaxClearanceCertificate)
+                .where(TaxClearanceCertificate.business_id == principal.business_id)
+                .order_by(
+                    TaxClearanceCertificate.expiry_date.desc(),
+                    TaxClearanceCertificate.created_at.desc(),
+                )
+            ).all()
+        )
+        obligations = list(
+            session.scalars(
+                select(ComplianceObligation)
+                .where(ComplianceObligation.business_id == principal.business_id)
+                .order_by(
+                    ComplianceObligation.due_date.asc(),
+                    ComplianceObligation.created_at.desc(),
+                )
+            ).all()
+        )
+    warnings = compute_tax_clearance_warnings(certs, obligations, today=today)
+    return TaxClearanceOverviewResponse(
+        as_of=today,
+        certificates=[_tax_certificate_response(c, today=today) for c in certs],
+        obligations=[
+            _compliance_obligation_response(o, today=today) for o in obligations
+        ],
+        warnings=[
+            TaxClearanceWarningResponse(
+                code=w.code,
+                severity=w.severity,
+                title=w.title,
+                detail=w.detail,
+            )
+            for w in warnings
+        ],
+    )
+
+
+@router.post(
+    "/tax-clearance/certificates",
+    status_code=201,
+    response_model=TaxClearanceCertificateResponse,
+)
+def create_tax_clearance_certificate(
+    body: TaxClearanceCertificateCreateRequest,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> TaxClearanceCertificateResponse:
+    _require_business_scope(principal)
+    cert_no = _clean_required_text(body.certificate_number, "certificate_number")
+    if body.expiry_date < body.issued_date:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_TAX_CLEARANCE_DATES",
+            title="Certificate dates are invalid",
+            detail="expiry_date must be on or after issued_date.",
+            field="expiry_date",
+        )
+    today = _harare_now_local().date()
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        cert = TaxClearanceCertificate(
+            business_id=principal.business_id,
+            certificate_number=cert_no,
+            tax_year=body.tax_year,
+            issued_date=body.issued_date,
+            expiry_date=body.expiry_date,
+            verification_code=_clean_optional_text(body.verification_code),
+            status="active",
+            notes=_clean_optional_text(body.notes),
+        )
+        session.add(cert)
+        session.flush()
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="tax_clearance.certificate_created",
+            details={
+                "certificate_id": str(cert.id),
+                "certificate_number": cert.certificate_number,
+                "expiry_date": cert.expiry_date.isoformat(),
+            },
+        )
+        return _tax_certificate_response(cert, today=today)
+
+
+@router.post(
+    "/tax-clearance/certificates/{certificate_id}/revoke",
+    response_model=TaxClearanceCertificateResponse,
+)
+def revoke_tax_clearance_certificate(
+    certificate_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> TaxClearanceCertificateResponse:
+    _require_business_scope(principal)
+    today = _harare_now_local().date()
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        cert = session.scalar(
+            select(TaxClearanceCertificate).where(
+                TaxClearanceCertificate.id == certificate_id,
+                TaxClearanceCertificate.business_id == principal.business_id,
+            )
+        )
+        if cert is None:
+            raise ApiError(
+                status_code=404,
+                code="TAX_CERTIFICATE_NOT_FOUND",
+                title="Tax clearance certificate not found",
+                detail=(
+                    "The tax clearance certificate is not available to this business."
+                ),
+            )
+        if cert.status != "revoked":
+            cert.status = "revoked"
+            record_audit_log(
+                session,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                action="tax_clearance.certificate_revoked",
+                details={"certificate_id": str(cert.id)},
+            )
+        session.flush()
+        return _tax_certificate_response(cert, today=today)
+
+
+@router.delete("/tax-clearance/certificates/{certificate_id}", status_code=204)
+def delete_tax_clearance_certificate(
+    certificate_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> Response:
+    _require_business_scope(principal)
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        cert = session.scalar(
+            select(TaxClearanceCertificate).where(
+                TaxClearanceCertificate.id == certificate_id,
+                TaxClearanceCertificate.business_id == principal.business_id,
+            )
+        )
+        if cert is None:
+            raise ApiError(
+                status_code=404,
+                code="TAX_CERTIFICATE_NOT_FOUND",
+                title="Tax clearance certificate not found",
+                detail=(
+                    "The tax clearance certificate is not available to this business."
+                ),
+            )
+        session.delete(cert)
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="tax_clearance.certificate_deleted",
+            details={"certificate_id": str(certificate_id)},
+        )
+    return Response(status_code=204)
+
+
+@router.post(
+    "/tax-clearance/obligations",
+    status_code=201,
+    response_model=ComplianceObligationResponse,
+)
+def create_compliance_obligation(
+    body: ComplianceObligationCreateRequest,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> ComplianceObligationResponse:
+    _require_business_scope(principal)
+    ob_type = body.obligation_type.strip().upper()
+    if ob_type not in ALLOWED_OBLIGATION_TYPES:
+        raise ApiError(
+            status_code=422,
+            code="INVALID_OBLIGATION_TYPE",
+            title="Obligation type is invalid",
+            detail=(
+                "obligation_type must be one of: "
+                + ", ".join(sorted(ALLOWED_OBLIGATION_TYPES))
+            ),
+            field="obligation_type",
+        )
+    title = _clean_required_text(body.title, "title")
+    period_label = _clean_required_text(body.period_label, "period_label")
+    today = _harare_now_local().date()
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        obligation = ComplianceObligation(
+            business_id=principal.business_id,
+            obligation_type=ob_type,
+            title=title,
+            period_label=period_label,
+            due_date=body.due_date,
+            status="pending",
+            notes=_clean_optional_text(body.notes),
+        )
+        session.add(obligation)
+        session.flush()
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="tax_clearance.obligation_created",
+            details={
+                "obligation_id": str(obligation.id),
+                "obligation_type": ob_type,
+                "due_date": obligation.due_date.isoformat(),
+            },
+        )
+        return _compliance_obligation_response(obligation, today=today)
+
+
+@router.post(
+    "/tax-clearance/obligations/{obligation_id}/complete",
+    response_model=ComplianceObligationResponse,
+)
+def complete_compliance_obligation(
+    obligation_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> ComplianceObligationResponse:
+    _require_business_scope(principal)
+    today = _harare_now_local().date()
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        obligation = session.scalar(
+            select(ComplianceObligation).where(
+                ComplianceObligation.id == obligation_id,
+                ComplianceObligation.business_id == principal.business_id,
+            )
+        )
+        if obligation is None:
+            raise ApiError(
+                status_code=404,
+                code="OBLIGATION_NOT_FOUND",
+                title="Compliance obligation not found",
+                detail="The compliance obligation is not available to this business.",
+            )
+        if obligation.status != "completed":
+            obligation.status = "completed"
+            obligation.completed_at = datetime.now(UTC)
+            record_audit_log(
+                session,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                action="tax_clearance.obligation_completed",
+                details={"obligation_id": str(obligation.id)},
+            )
+        session.flush()
+        return _compliance_obligation_response(obligation, today=today)
+
+
+@router.delete("/tax-clearance/obligations/{obligation_id}", status_code=204)
+def delete_compliance_obligation(
+    obligation_id: UUID,
+    principal: Annotated[ApiKeyPrincipal, Depends(require_business_api_key)],
+    sessions: Annotated[sessionmaker[Session], Depends(_session_factory)],
+) -> Response:
+    _require_business_scope(principal)
+    actor_type = "api_key" if principal.api_key_id is not None else "dashboard_user"
+    actor_id = str(principal.api_key_id or principal.business_id)
+    with sessions.begin() as session:
+        obligation = session.scalar(
+            select(ComplianceObligation).where(
+                ComplianceObligation.id == obligation_id,
+                ComplianceObligation.business_id == principal.business_id,
+            )
+        )
+        if obligation is None:
+            raise ApiError(
+                status_code=404,
+                code="OBLIGATION_NOT_FOUND",
+                title="Compliance obligation not found",
+                detail="The compliance obligation is not available to this business.",
+            )
+        session.delete(obligation)
+        record_audit_log(
+            session,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="tax_clearance.obligation_deleted",
+            details={"obligation_id": str(obligation_id)},
+        )
+    return Response(status_code=204)

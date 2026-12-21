@@ -31,6 +31,9 @@ import type {
   DeviceDetailData,
   Receipt,
   ReceiptDetail,
+  TaxClearanceCertificate,
+  TaxClearanceOverview,
+  ComplianceObligation,
 } from "@/lib/types";
 
 const TOKEN_ISSUER = "zimfiscit-dashboard";
@@ -811,4 +814,118 @@ export async function updateDevice(
     device: mapDeviceDetail(device, businessUi, null),
     recentReceipts: [],
   };
+}
+
+export async function getTaxClearanceOverview(
+  subject: string,
+): Promise<TaxClearanceOverview> {
+  return backendRequest(
+    subject,
+    "/api/v1/tax-clearance",
+    (value) => value as TaxClearanceOverview,
+  );
+}
+
+export async function createTaxClearanceCertificate(
+  subject: string,
+  input: {
+    certificateNumber: string;
+    taxYear: number;
+    issuedDate: string;
+    expiryDate: string;
+    verificationCode?: string | null;
+    notes?: string | null;
+  },
+): Promise<TaxClearanceCertificate> {
+  return backendRequest(
+    subject,
+    "/api/v1/tax-clearance/certificates",
+    (value) => value as TaxClearanceCertificate,
+    "POST",
+    {
+      certificate_number: input.certificateNumber,
+      tax_year: input.taxYear,
+      issued_date: input.issuedDate,
+      expiry_date: input.expiryDate,
+      ...(input.verificationCode ? { verification_code: input.verificationCode } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+    },
+  );
+}
+
+export async function revokeTaxClearanceCertificate(
+  subject: string,
+  certificateId: string,
+): Promise<TaxClearanceCertificate> {
+  assertUuid(certificateId, "certificate");
+  return backendRequest(
+    subject,
+    `/api/v1/tax-clearance/certificates/${encodeURIComponent(certificateId)}/revoke`,
+    (value) => value as TaxClearanceCertificate,
+    "POST",
+  );
+}
+
+export async function deleteTaxClearanceCertificate(
+  subject: string,
+  certificateId: string,
+): Promise<void> {
+  assertUuid(certificateId, "certificate");
+  await backendRequest(
+    subject,
+    `/api/v1/tax-clearance/certificates/${encodeURIComponent(certificateId)}`,
+    () => undefined,
+    "DELETE",
+  );
+}
+
+export async function createComplianceObligation(
+  subject: string,
+  input: {
+    obligationType: string;
+    title: string;
+    periodLabel: string;
+    dueDate: string;
+    notes?: string | null;
+  },
+): Promise<ComplianceObligation> {
+  return backendRequest(
+    subject,
+    "/api/v1/tax-clearance/obligations",
+    (value) => value as ComplianceObligation,
+    "POST",
+    {
+      obligation_type: input.obligationType,
+      title: input.title,
+      period_label: input.periodLabel,
+      due_date: input.dueDate,
+      ...(input.notes ? { notes: input.notes } : {}),
+    },
+  );
+}
+
+export async function completeComplianceObligation(
+  subject: string,
+  obligationId: string,
+): Promise<ComplianceObligation> {
+  assertUuid(obligationId, "obligation");
+  return backendRequest(
+    subject,
+    `/api/v1/tax-clearance/obligations/${encodeURIComponent(obligationId)}/complete`,
+    (value) => value as ComplianceObligation,
+    "POST",
+  );
+}
+
+export async function deleteComplianceObligation(
+  subject: string,
+  obligationId: string,
+): Promise<void> {
+  assertUuid(obligationId, "obligation");
+  await backendRequest(
+    subject,
+    `/api/v1/tax-clearance/obligations/${encodeURIComponent(obligationId)}`,
+    () => undefined,
+    "DELETE",
+  );
 }

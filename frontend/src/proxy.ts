@@ -38,6 +38,7 @@ export const config = {
     "/receipts/:path*",
     "/fiscal-days/:path*",
     "/alerts/:path*",
+    "/tax-clearance/:path*",
     "/settings/:path*",
   ],
 };

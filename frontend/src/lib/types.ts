@@ -204,3 +204,44 @@ export interface ApiKeySummary {
 export interface ApiKeyCreated extends ApiKeySummary {
   token: string;
 }
+
+export interface TaxClearanceCertificate {
+  id: string;
+  certificate_number: string;
+  tax_year: number;
+  issued_date: string;
+  expiry_date: string;
+  verification_code: string | null;
+  status: string;
+  effective_status: "valid" | "expiring_soon" | "expired" | "revoked" | string;
+  days_until_expiry: number;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface ComplianceObligation {
+  id: string;
+  obligation_type: string;
+  title: string;
+  period_label: string;
+  due_date: string;
+  status: string;
+  effective_status: "pending" | "overdue" | "completed" | string;
+  completed_at: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface TaxClearanceWarning {
+  code: string;
+  severity: string;
+  title: string;
+  detail: string;
+}
+
+export interface TaxClearanceOverview {
+  as_of: string;
+  certificates: TaxClearanceCertificate[];
+  obligations: ComplianceObligation[];
+  warnings: TaxClearanceWarning[];
+}

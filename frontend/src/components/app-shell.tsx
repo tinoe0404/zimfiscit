@@ -6,6 +6,7 @@ import {
   Building2,
   CalendarDays,
   ChevronDown,
+  FileCheck2,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -28,6 +29,7 @@ const navigation = [
   { href: "/receipts", label: "Receipts", icon: ReceiptText },
   { href: "/fiscal-days", label: "Fiscal days", icon: CalendarDays },
   { href: "/alerts", label: "Alerts", icon: AlertTriangle, badge: true },
+  { href: "/tax-clearance", label: "Tax clearance", icon: FileCheck2 },
 ];
 
 const pageTitles: Record<string, string> = {
@@ -39,6 +41,7 @@ const pageTitles: Record<string, string> = {
   "/receipts/new": "Create a demo receipt",
   "/fiscal-days": "Fiscal days",
   "/alerts": "Alerts",
+  "/tax-clearance": "Tax clearance",
   "/settings": "Settings",
 };
 
